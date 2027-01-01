@@ -42,6 +42,7 @@ h1,h2,h3,b{font-weight:700}
 .row>button.n{align-self:stretch}
 .chev{color:#8d8d8d;font-size:21px;line-height:1;width:12px;text-align:right}
 .flag{width:33px;height:24.75px;flex:none;border-radius:3px;background-image:url(data/flags.webp);background-size:660px auto;position:relative}
+.flag.rf{background-size:330px auto}
 .flag.city::after{content:"";position:absolute;right:-5px;bottom:-4px;width:15px;height:15px;border-radius:4px;background:#f4f4f4 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 21V11h5v10M9 21V4h6v17M16 21V8h5v13' fill='%23222'/%3E%3C/svg%3E") center/11px no-repeat}
 .pill{border:1.4px solid currentColor;border-radius:17px;padding:0 12px;height:33px;font-weight:600;font-size:14px;flex:none;min-width:62px;text-align:center}.pill.auto{border-color:transparent}.pill.none{padding:0 12px;color:#8d8d8d;border-color:#555}
 .mini{display:flex;gap:7px;font-weight:700;font-size:14px}.mini i{color:#6f6f6f;font-style:normal}

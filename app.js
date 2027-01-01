@@ -7,6 +7,14 @@ const ver = () => Bridge ? Bridge.version() || APP_VERSION : APP_VERSION;
 let toastT; function toast(t) { const o = $("#toast"); o.textContent = t; o.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => o.classList.remove("on"), 2600); }
 const flagCss = i => `background-position:${-(i % 20) * 33}px ${-Math.floor(i / 20) * 24.75}px`;
 const flag = (i, city) => `<span class="flag${city ? " city" : ""}" style="${flagCss(i)}"></span>`;
+/* State and region flags: one small picture per country inside data/regions1.bin, opened only when that country is shown. */
+const RF = { at: 0, buf: null, x: {}, url: {} };
+function setRegionFlags(buf) { const n = new DataView(buf).getUint32(0, true); RF.x = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))); RF.at = 4 + n; RF.buf = buf; for (const c in RF.x) RF.x[c][2].split(",").forEach((id, i) => { const s = BYC[c] && BYC[c].sb[id]; if (s) s.rf = i; }); }
+function sflag(s) {
+  if (s.rf == null) return flag(s.fi);
+  const [o, l] = RF.x[s.c], u = RF.url[s.c] || (RF.url[s.c] = URL.createObjectURL(new Blob([new Uint8Array(RF.buf, RF.at + o, l)], { type: "image/webp" })));
+  return `<span class="flag rf" style="background-image:url(${u});background-position:${-(s.rf % 10) * 33}px ${-Math.floor(s.rf / 10) * 24.75}px"></span>`;
+}
 const cntHtml = t => `<p><span class="been"><b>${t[1]}</b> Been</span><span class="lived"><b>${t[2]}</b> Lived</span><span class="want"><b>${t[3]}</b> Want</span></p>`;
 const mini = t => `<span class="mini">${[1, 2, 3].map(i => t[i] ? `<span class="${ST_CLASS[i]}">${t[i]}</span>` : "<i>–</i>").join("")}</span>`;
 const regionWord = c => ({ US: "States", CA: "Provinces", AU: "States", MX: "States", IN: "States", BR: "States", DE: "States", AT: "States", JP: "Prefectures", CH: "Cantons", ES: "Regions", GB: "Countries" })[c] || "Regions";
@@ -33,7 +41,7 @@ function pill(k, i) { const v = statusOf(k), own = ownOf(k); return `<button cla
 
 /* ---------- rows ---------- */
 const countryRow = c => `<div class="row"><button class="n" data-go="${c.c}" style="display:flex;align-items:center;gap:13px">${flag(c.fi)}<span>${esc(c.n)}</span></button>${pill(c.c)}<button class="chev" data-go="${c.c}" tabindex="-1">›</button></div>`;
-const stateRow = (s, sub) => `<div class="row"><button class="n" data-go="${s.key}" style="display:flex;align-items:center;gap:13px">${flag(s.fi)}<span>${esc(s.n)}${sub ? `<small>${esc(BYC[s.c].n)}</small>` : ""}</span></button>${pill(s.key)}<button class="chev" data-go="${s.key}" tabindex="-1">›</button></div>`;
+const stateRow = (s, sub) => `<div class="row"><button class="n" data-go="${s.key}" style="display:flex;align-items:center;gap:13px">${sflag(s)}<span>${esc(s.n)}${sub ? `<small>${esc(BYC[s.c].n)}</small>` : ""}</span></button>${pill(s.key)}<button class="chev" data-go="${s.key}" tabindex="-1">›</button></div>`;
 function cityRow(k, n, c, s, i, alt) { const st = BYC[c].sb[s]; return `<div class="row"><button class="n" data-go="${esc(k)}"${i != null ? ` data-i="${i}"` : ""} style="display:flex;align-items:center;gap:15px">${flag(BYC[c].fi, 1)}<span>${esc(n)}<small>${BYC[c].st.length > 1 && st ? esc(st.n) + ", " : ""}${esc(BYC[c].n)}${alt ? " · " + esc(alt) : ""}</small></span></button>${pill(k, i)}</div>`; }
 const ctRow = i => cityRow(cityKey(i), cName(i), cCountry(i).c, cState(i).s, i, cAlt(i)), cmRow = m => cityRow(m.key, m.n, m.c, m.s, null);
 document.addEventListener("click", e => {
@@ -223,7 +231,7 @@ function renderSheet() {
     B.innerHTML = `${isSplit(c) ? `<button class="open" data-go="${c}-${s}">${esc(BYC[c].sb[s].n)}</button>` : ""}<button class="open" data-go="${c}">${esc(BYC[c].n)}</button>`;
   } else if (sel.t === "state") {
     const c = BYC[sel.c], s = c.sb[sel.s];
-    H.innerHTML = `<div class="ttl">${flag(s.fi)}<h2>${esc(s.n)}<small>${esc(c.n)}</small></h2>${X}</div>${markBar(s.key)}<button class="open" data-go="${s.key}">Cities ›</button>`;
+    H.innerHTML = `<div class="ttl">${sflag(s)}<h2>${esc(s.n)}<small>${esc(c.n)}</small></h2>${X}</div>${markBar(s.key)}<button class="open" data-go="${s.key}">Cities ›</button>`;
     B.innerHTML = `<button class="open" data-go="${c.c}">${esc(c.n)} ›</button>`;
   } else if (sel.t === "country") {
     const c = BYC[sel.c], st = sel.s && isSplit(c.c) ? c.sb[sel.s] : null;
@@ -328,7 +336,7 @@ function menu() {
 }
 
 /* ---------- help ---------- */
-const CHANGES = [{ v: "1.1", items: ["You choose which countries split into states or regions: Menu, Countries split into states, or the switch on a country's page.", "State borders, state lists and state stamps now show only for those countries. Nothing you marked is lost when one is off."] }, { v: "1.0.1", items: ["Zooming in uses much less memory, to stop the page closing on iPhones.", "Map detail loads only for the area on screen."] }, { v: "1.0", items: ["First version: globe, countries, states and regions, cities, and passport stamps.", "Works with no signal. No ads, no account."] }];
+const CHANGES = [{ v: "1.2", items: ["States and regions show their own flags: England, Scotland, Wales and Northern Ireland, Canadian provinces, German states, Japanese prefectures and about 1,500 more.", "Places with no flag of their own keep the country's flag."] }, { v: "1.1", items: ["You choose which countries split into states or regions: Menu, Countries split into states, or the switch on a country's page.", "State borders, state lists and state stamps now show only for those countries. Nothing you marked is lost when one is off."] }, { v: "1.0.1", items: ["Zooming in uses much less memory, to stop the page closing on iPhones.", "Map detail loads only for the area on screen."] }, { v: "1.0", items: ["First version: globe, countries, states and regions, cities, and passport stamps.", "Works with no signal. No ads, no account."] }];
 function whatsNew(l, done) { modal(`<h2>What's new</h2>${l.map(c => `<h3>Version ${c.v}</h3><ul>${c.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`).join("")}<button class="btn main" data-close>Got it</button>`, done); }
 function guide() {
   modal(`<h2>How to use Stamped</h2>
@@ -339,7 +347,7 @@ function guide() {
   <h3>Top buttons</h3><ul><li>Share makes a picture of your map.</li><li>The crossed arrows show you somewhere you haven't been.</li></ul>
   <h3>Backup</h3><ul><li>Your places stay on this phone only. Menu, Save a backup makes a file you can load on another phone.</li></ul><button class="btn main" data-close>Got it</button>`);
 }
-function about() { modal(`<h2>Stamped ${ver()}</h2><p>No ads, no account, no tracking. ${Bridge ? "The app doesn't have permission to use the internet." : "Everything stays on this phone."} Wikipedia and Wikivoyage buttons open your browser.</p><h3>Where the data comes from</h3><ul><li>Map: Natural Earth (public domain)</li><li>Cities: GeoNames (CC BY 4.0)</li><li>Climate: NOAA GHCN-Daily</li><li>Flags: flag-icons (MIT), us-state-flags (ISC)</li><li>Font: Montserrat (OFL)</li></ul><p class="mut">Borders are a guide, not a position on any dispute.</p><button class="btn main" data-close>Close</button>`); }
+function about() { modal(`<h2>Stamped ${ver()}</h2><p>No ads, no account, no tracking. ${Bridge ? "The app doesn't have permission to use the internet." : "Everything stays on this phone."} Wikipedia and Wikivoyage buttons open your browser.</p><h3>Where the data comes from</h3><ul><li>Map: Natural Earth (public domain)</li><li>Cities: GeoNames (CC BY 4.0)</li><li>Climate: NOAA GHCN-Daily</li><li>Flags: flag-icons (MIT), us-state-flags (ISC), iso3166-flags (MIT, drawings from Wikimedia Commons)</li><li>Font: Montserrat (OFL)</li></ul><p class="mut">Borders are a guide, not a position on any dispute.</p><button class="btn main" data-close>Close</button>`); }
 const TIPS = { globe: ["Your globe", ["Tap a country to mark it Been, Lived or Want.", "Pinch to zoom in and city names appear.", "Pull up the panel at the bottom for lists and your passport."]], lists: ["Lists", ["Tap the button on the right of a name to change it.", "Tap Marked to show every place, not only yours."]], country: ["Inside a country", ["Mark the whole country at the top, or its cities below.", "Turn on Split to break it down into states or regions.", "Tap the climate box to switch between °F and °C."]], passport: ["Passport", ["Stamps appear as you mark places.", "All Stamps shows the ones you can still earn."]] };
 function tip(k) {
   const s = D.set; s.tips = s.tips || {}; if (s.noTips || s.tips[k] || $("#modal").classList.contains("on")) return; s.tips[k] = 1; save();
@@ -368,6 +376,7 @@ async function start() {
   document.fonts && document.fonts.load("700 12px M").then(() => Globe.redraw());
   const seen = D.set.seen; D.set.seen = APP_VERSION; save();
   if (!had) firstRun(); else if (seen && newer(APP_VERSION, seen)) whatsNew(CHANGES.filter(c => newer(c.v, seen)), () => tip("globe")); else tip("globe");
+  J("regions1.bin").then(r => r.arrayBuffer()).then(b => { setRegionFlags(b); refresh(); }).catch(e => console.warn("region flags", e));
   J("cities.txt").then(r => r.arrayBuffer()).then(t => setTimeout(() => { parseCities(new Uint8Array(t)); Globe.redraw(); refreshTop(); window.__ready = true; }, 300));
   if (!Bridge && navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if (!Bridge && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");

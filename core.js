@@ -1,6 +1,6 @@
 "use strict";
 /* Data, storage, counting and stamps. No network anywhere. */
-const APP = "Stamped", APP_VERSION = "1.1", KEY = "travelmap.v1";
+const APP = "Stamped", APP_VERSION = "1.2", KEY = "travelmap.v1";
 const BEEN = 1, LIVED = 2, WANT = 3, ST_NAME = ["", "Been", "Lived", "Want"], ST_CLASS = ["", "been", "lived", "want"];
 const COL = ["#eef0ef", "#86b95a", "#f0a04b", "#bd7cc4"];
 const CONT = { AF: "Africa", AN: "Antarctica", AS: "Asia", EU: "Europe", NA: "North America", OC: "Oceania", SA: "South America" };
