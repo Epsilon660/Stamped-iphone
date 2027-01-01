@@ -1,6 +1,6 @@
 "use strict";
 /* Data, storage, counting and stamps. No network anywhere. */
-const APP = "Stamped", APP_VERSION = "1.0", KEY = "travelmap.v1";
+const APP = "Stamped", APP_VERSION = "1.0.1", KEY = "travelmap.v1";
 const BEEN = 1, LIVED = 2, WANT = 3, ST_NAME = ["", "Been", "Lived", "Want"], ST_CLASS = ["", "been", "lived", "want"];
 const COL = ["#eef0ef", "#86b95a", "#f0a04b", "#bd7cc4"];
 const CONT = { AF: "Africa", AN: "Antarctica", AS: "Asia", EU: "Europe", NA: "North America", OC: "Oceania", SA: "South America" };
@@ -16,27 +16,42 @@ function setPlaces(list, cont) {
   });
 }
 const byName = (a, b) => a.n.localeCompare(b.n, "en");
-/* Cities: columns, so 147,000 of them stay light. Loaded after the map shows. */
-const CT = { n: 0, name: [], alt: [], c: [], s: [], lat: null, lon: null, pop: null, id: [], range: {}, grid: null, nn: null, ix: null };
-function parseCities(txt) {
-  const L = txt.split("\n"), m = L.length; CT.lat = new Float32Array(m); CT.lon = new Float32Array(m); CT.pop = new Uint32Array(m); CT.grid = new Map(); CT.ix = new Map(); let n = 0, cc = null;
-  for (const l of L) {
-    if (!l) continue;
-    if (l[0] === "#") { if (cc) CT.range[cc.c][1] = n; cc = BYC[l.slice(1)]; CT.range[cc.c] = [n, n]; continue; }
-    const a = l.split("\t"), b = a[0].indexOf("|"); CT.name[n] = b < 0 ? a[0] : a[0].slice(0, b); if (b >= 0) CT.alt[n] = a[0].slice(b + 1);
-    CT.c[n] = cc; CT.s[n] = cc.st[+a[1]]; CT.lat[n] = a[2] / 1000; CT.lon[n] = a[3] / 1000; CT.pop[n] = +a[4]; CT.id[n] = a[5]; CT.ix.set(a[5], n);
-    const g = Math.floor((CT.lat[n] + 90) / 5) * 72 + Math.floor((CT.lon[n] + 180) / 5); let q = CT.grid.get(g); if (!q) CT.grid.set(g, q = []); q.push(n); n++;
+/* Cities: kept as the downloaded bytes plus number columns. Names are read out one at a time when shown,
+   because 170,000 separate strings cost a phone too much memory. */
+const CT = { n: 0, raw: null, at: null, cc: null, st: null, lat: null, lon: null, pop: null, ids: null, order: null, cell: null, find: null };
+function parseCities(u8) {
+  let m = 0; for (let i = 0; i < u8.length; i++) if (u8[i] === 10) m++;
+  CT.raw = u8; CT.at = new Uint32Array(m); CT.cc = new Uint8Array(m); CT.st = new Uint16Array(m); CT.lat = new Float32Array(m); CT.lon = new Float32Array(m); CT.pop = new Uint32Array(m); CT.ids = new Uint32Array(m);
+  let i = 0, n = 0, c = null; const num = () => { let v = 0, s = 1; if (u8[i] === 45) { s = -1; i++; } while (u8[i] !== 9 && u8[i] !== 10) v = v * 10 + u8[i++] - 48; i++; return s * v; };
+  while (i < u8.length) {
+    if (u8[i] === 35) { c = BYC[String.fromCharCode(u8[i + 1], u8[i + 2])]; i += 4; continue; }
+    CT.at[n] = i; while (u8[i] !== 9) i++; i++; CT.cc[n] = c.fi; CT.st[n] = num(); CT.lat[n] = num() / 1000; CT.lon[n] = num() / 1000; CT.pop[n] = num();
+    let v = 0; while (u8[i] !== 10) { const k = u8[i++]; v = v * 36 + (k > 96 ? k - 87 : k - 48); } i++; CT.ids[n++] = v;
   }
-  if (cc) CT.range[cc.c][1] = n; CT.n = n; for (const q of CT.grid.values()) q.sort((a, b) => CT.pop[b] - CT.pop[a]);
+  /* 5 degree cells, biggest place first in each */
+  const cell = new Uint16Array(n), cnt = new Uint32Array(36 * 72 + 1); for (let k = 0; k < n; k++) { cell[k] = Math.min(35, Math.floor((CT.lat[k] + 90) / 5)) * 72 + Math.min(71, Math.floor((CT.lon[k] + 180) / 5)); cnt[cell[k] + 1]++; }
+  for (let k = 1; k < cnt.length; k++) cnt[k] += cnt[k - 1]; const pos = cnt.slice(), ord = new Uint32Array(n); for (let k = 0; k < n; k++) ord[pos[cell[k]]++] = k;
+  for (let k = 0; k + 1 < cnt.length; k++) if (cnt[k + 1] - cnt[k] > 1) ord.subarray(cnt[k], cnt[k + 1]).sort((a, b) => CT.pop[b] - CT.pop[a]);
+  CT.order = ord; CT.cell = cnt; CT.n = n;
 }
-const cityKey = i => "@" + CT.id[i];
-function cityNorm() { if (!CT.nn) { CT.nn = new Array(CT.n); for (let i = 0; i < CT.n; i++) CT.nn[i] = norm(CT.name[i]) + (CT.alt[i] ? "|" + norm(CT.alt[i]) : ""); } return CT.nn; }
+const utf = new TextDecoder(), cityText = i => { let e = CT.at[i]; while (CT.raw[e] !== 9) e++; return utf.decode(CT.raw.subarray(CT.at[i], e)).split("|"); };
+const cName = i => cityText(i)[0], cAlt = i => cityText(i)[1], cCountry = i => PL[CT.cc[i]], cState = i => PL[CT.cc[i]].st[CT.st[i]], cityKey = i => "@" + CT.ids[i].toString(36);
+/* One long text of plain lowercase names for searching, made the first time someone searches. */
+function cityFind() {
+  if (!CT.find) { const parts = [], p = new Uint32Array(CT.n + 1); let len = 0, buf = []; for (let i = 0; i < CT.n; i++) { const t = norm(cityText(i).join("|")) + "\n"; p[i] = len; len += t.length; buf.push(t); if (buf.length === 4000) { parts.push(buf.join("")); buf = []; } } parts.push(buf.join("")); p[CT.n] = len; CT.find = { t: parts.join(""), p }; }
+  return CT.find;
+}
 /* "Saint Louis", "St Louis" and "St. Louis" all find each other. */
 const spell = q => { const a = norm(q.trim()); return !a ? [] : [...new Set([a, a.replace(/\bsaint\b/g, "st"), a.replace(/\bst\b/g, "saint")])]; };
 function findCities(q, test, max = 60) { const m = new Map(); for (const v of spell(q)) for (const [i, w] of findOne(v, test)) m.set(i, Math.max(w, m.get(i) || -9)); return [...m].sort((a, b) => b[1] - a[1]).slice(0, max).map(x => x[0]); }
 function findOne(q, test) {
-  if (!CT.n) return []; const A = cityNorm(), out = [];
-  for (let i = 0; i < CT.n; i++) { if (test && !test(i)) continue; const p = A[i].indexOf(q); if (p < 0) continue; const st = p === 0 || A[i][p - 1] === "|", ex = A[i] === q || A[i].startsWith(q + "|") || A[i].endsWith("|" + q), w = st ? 1 : /[ |]/.test(A[i][p - 1]) ? 0 : -1; if (w < 0 && q.length < 4) continue; out.push([i, (ex ? 3 : 0) + w * 2 + Math.log10(CT.pop[i] + 1) * .9]); }
+  if (!CT.n || q.includes("\n")) return []; const { t, p } = cityFind(), out = []; let at = 0, i = 0;
+  while ((at = t.indexOf(q, at)) >= 0) {
+    let lo = i, hi = CT.n; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (p[m] <= at) lo = m; else hi = m; } i = lo;
+    const b = at ? t[at - 1] : "\n", e = t[at + q.length], start = b === "\n" || b === "|", w = start ? 1 : b === " " ? 0 : -1;
+    if (!(w < 0 && q.length < 4) && (!test || test(i))) out.push([i, (start && (e === "\n" || e === "|") ? 3 : 0) + w * 2 + Math.log10(CT.pop[i] + 1) * .9]);
+    at++;
+  }
   return out;
 }
 
@@ -71,7 +86,7 @@ const statusOf = k => k[0] === "@" ? (D.marks[k] ? D.marks[k][0] : 0) : k.length
 const ownOf = k => k[0] === "@" ? statusOf(k) : D.marks[k] || 0;
 function setMark(k, v, i) {
   if (!v) delete D.marks[k];
-  else if (k[0] === "@") D.marks[k] = i != null ? [v, CT.c[i].c, CT.s[i].s, CT.name[i], +CT.lat[i].toFixed(3), +CT.lon[i].toFixed(3)] : [v, ...D.marks[k].slice(1)];
+  else if (k[0] === "@") D.marks[k] = i != null ? [v, cCountry(i).c, cState(i).s, cName(i), +CT.lat[i].toFixed(3), +CT.lon[i].toFixed(3)] : [v, ...D.marks[k].slice(1)];
   else D.marks[k] = v;
   save(true);
 }
