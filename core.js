@@ -1,6 +1,6 @@
 "use strict";
 /* Data, storage, counting and stamps. No network anywhere. */
-const APP = "Stamped", APP_VERSION = "1.0.1", KEY = "travelmap.v1";
+const APP = "Stamped", APP_VERSION = "1.1", KEY = "travelmap.v1";
 const BEEN = 1, LIVED = 2, WANT = 3, ST_NAME = ["", "Been", "Lived", "Want"], ST_CLASS = ["", "been", "lived", "want"];
 const COL = ["#eef0ef", "#86b95a", "#f0a04b", "#bd7cc4"];
 const CONT = { AF: "Africa", AN: "Antarctica", AS: "Asia", EU: "Europe", NA: "North America", OC: "Oceania", SA: "South America" };
@@ -58,12 +58,12 @@ function findOne(q, test) {
 /* ---------- what the user marked ----------
    marks: "US" country, "US-MO" state -> 1 | 2 | 3;  "@<GeoNames id>" city -> [status, country, state, name, lat, lon] */
 let D = { marks: {}, set: {} };
-const blank = () => ({ app: "travelmap", v: 1, marks: {}, set: { states: false, cities: true, rivers: true, unit: "F" } });
+const blank = () => ({ app: "travelmap", v: 1, marks: {}, set: { cities: true, rivers: true, unit: "F" } });
 function readStore() {
   const ok = t => { try { const d = JSON.parse(t); return d && d.marks ? d : null; } catch (e) { return null; } };
   let d = null; try { d = ok(localStorage.getItem(KEY)); } catch (e) { }
   if (!d && Bridge) d = ok(Bridge.readText("places.json"));
-  const b = blank(); D = d ? { ...b, ...d, set: { ...b.set, ...d.set } } : b; recount(); return !!d;
+  const b = blank(); D = d ? { ...b, ...d, set: { ...b.set, ...d.set } } : b; D.set.split = startSplit(D.set, D.marks); recount(); return !!d;
 }
 let fileT = 0;
 function save(changed) {
@@ -90,6 +90,13 @@ function setMark(k, v, i) {
   else D.marks[k] = v;
   save(true);
 }
+/* Countries the user wants broken down into states or regions; the rest stay whole. */
+const canSplit = c => BYC[c].st.length > 1, isSplit = c => canSplit(c) && D.set.split.includes(c);
+function startSplit(set, marks) {       // first time: the US, plus any country with a state marked by hand
+  if (Array.isArray(set.split)) return set.split.filter(c => BYC[c] && canSplit(c));
+  return [...new Set(["US", ...Object.keys(marks).filter(k => k[2] === "-").map(k => k.slice(0, 2))])];
+}
+function setSplit(c, on) { D.set.split = D.set.split.filter(x => x !== c); if (on) D.set.split.push(c); save(true); }
 /* area: {t:"world"} | {t:"cont",k} | {t:"country",c} | {t:"state",c,s} */
 const inArea = (a, c, s) => a.t === "world" || (a.t === "cont" ? BYC[c].k === a.k : a.t === "country" ? c === a.c : c === a.c && s === a.s);
 function tally(list) { const t = [0, 0, 0, 0]; for (const v of list) t[v || 0]++; return t; }
@@ -111,7 +118,7 @@ function stampSets() {
     fixed("mv", "On the Move", "box", m[2], [[1, "Hometown"], [3, "Relocated"], [6, "Serial Mover"], [10, "Nomad"]], "cities lived in"),
     fixed("co", "Continents", "compass", conts, [[1, "First Landfall"], [3, "Three Corners"], [5, "Five Continents"], [7, "All Seven"]], "continents")];
   const cont = Object.keys(CONT).map(k => { const a = { t: "cont", k }; return pctSet("k" + k, CONT[k], CSIL[k], v(countCountries(a)), PL.filter(x => x.k === k).length, ["Arrival", "Explorer", "Adventurer", "Expert", "Complete"], "countries"); });
-  const st = PL.filter(x => x.st.length > 1).sort(byName).map(x => pctSet("s" + x.c, x.n, x.s, v(countStates(x.c)), x.st.length, ["Newcomer", "Explorer", "Wanderer", "Expert", "Completionist"], x.c === "US" ? "states" : "regions"));
+  const st = PL.filter(x => isSplit(x.c)).sort(byName).map(x => pctSet("s" + x.c, x.n, x.s, v(countStates(x.c)), x.st.length, ["Newcomer", "Explorer", "Wanderer", "Expert", "Completionist"], x.c === "US" ? "states" : "regions"));
   return { world, cont, states: st };
 }
 const earned = l => l.reduce((n, s) => n + s.tiers.filter(t => t.got).length, 0);
@@ -126,7 +133,7 @@ function checkBackup(t) {
     if (k[0] === "@" ? Array.isArray(v) && ok(v[0]) && BYC[v[1]] && BYC[v[1]].sb[v[2]] && typeof v[3] === "string" && isFinite(v[4]) && isFinite(v[5]) : ok(v) && (BYC[k] || (k[2] === "-" && BYC[k.slice(0, 2)] && BYC[k.slice(0, 2)].sb[k.slice(3)]))) m[k] = v; else skipped++; }
   return { marks: m, skipped, set: d.set || {} };
 }
-const backupText = () => JSON.stringify({ app: "travelmap", v: 1, savedAt: new Date().toISOString(), marks: D.marks, set: { states: D.set.states, cities: D.set.cities, rivers: D.set.rivers, unit: D.set.unit } }, null, 1);
+const backupText = () => JSON.stringify({ app: "travelmap", v: 1, savedAt: new Date().toISOString(), marks: D.marks, set: { split: D.set.split, cities: D.set.cities, rivers: D.set.rivers, unit: D.set.unit } }, null, 1);
 function backupDue() {
   const s = D.set, day = 864e5, now = Date.now(); if (Object.keys(D.marks).length < 3 || !s.changedAt) return false;
   if (s.backupAt && s.backupAt >= s.changedAt) return false;
