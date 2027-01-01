@@ -1,9 +1,9 @@
 "use strict";
-/* Draws the globe and the flat maps with WebGL 2. Shapes come from data/map.bin (built by data-pipeline/geo.py):
+/* Draws the globe and the flat maps with WebGL 2. Shapes come from data/map2.bin (built by data-pipeline/geo.py):
    two detail levels, each with filled land, lakes, border lines and rivers, sorted into 15 degree tiles. */
 const Globe = (() => {
   const RAD = Math.PI / 180, NT = 288;
-  let cv, ov, gl, g2, W = 0, H = 0, dpr = 1, lod = [null, null], buf, dirty = true, drawnCb = () => {};
+  let cv, ov, gl, g2, W = 0, H = 0, dpr = 1, lod = [null, null], lost = false, dirty = true, drawnCb = () => {};
   let pFill, pLine, pSky, tex, N = 0;
   const V = { lon: 20, lat: 30, s: 300, cy: 0 };     // view centre, radius in css px, vertical shift in css px
   const opt = { states: false, cities: true, rivers: true };
@@ -20,9 +20,14 @@ const Globe = (() => {
   }
   function init(canvas, overlay, nStates) {
     cv = canvas; ov = overlay; N = nStates + 1; g2 = ov.getContext("2d");
-    gl = cv.getContext("webgl2", { antialias: true, alpha: false, preserveDrawingBuffer: false });
+    gl = cv.getContext("webgl2", { antialias: true, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: false });
     if (!gl) throw new Error("webgl");
-    cv.addEventListener("webglcontextlost", e => { e.preventDefault(); setTimeout(() => location.reload(), 300); });
+    cv.addEventListener("webglcontextlost", e => { e.preventDefault(); lost = true; });
+    cv.addEventListener("webglcontextrestored", () => { lost = false; setup(); if (files) { lod = [level(0), level(1)]; for (let t = 0; t < NT; t++) tile(lod[0], t); } dirty = true; });
+    setup(); resize(); addEventListener("resize", resize); requestAnimationFrame(loop);
+  }
+  function setup() {
+    shown = null;
     pFill = prog(LLW + `in vec3 p;in vec2 l;in float s;uniform sampler2D T;flat out vec4 c;out float z;
       void main(){vec3 q=pr(p,l);z=q.z;c=texelFetch(T,ivec2(int(s+.5),0),0);gl_Position=vec4(q.xy*K+O,0.,1.);}`,
       `flat in vec4 c;in float z;out vec4 o;void main(){if(z<0.||c.a<.01)discard;o=c;}`);
@@ -44,43 +49,61 @@ const Globe = (() => {
     tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
     for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
     for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    resize(); addEventListener("resize", resize); requestAnimationFrame(loop);
   }
-  /* ---------- reading map.bin ---------- */
-  function reader(u8) { let i = 0; const u = () => { let v = 0, m = 1, b; do { b = u8[i++]; v += (b & 127) * m; m *= 128; } while (b > 127); return v; }; return () => { const v = u(); return v & 1 ? -(v + 1) / 2 : v / 2; }; }
+  /* ---------- reading map2.bin ----------
+     The low detail globe stays loaded. Detailed tiles are unpacked only when they come on screen and thrown away
+     again later: loading them all at once made iPhones run out of memory (fixed in 1.0.1). */
+  const KEEP = 36;
+  function reader(u8, i) {
+    const u = () => { let v = 0, m = 1, b; do { b = u8[i++]; v += (b & 127) * m; m *= 128; } while (b > 127); return v; };
+    const r = () => { const v = u(); return v & 1 ? -(v + 1) / 2 : v / 2; }; r.at = () => i; r.skip = n => { i += n; }; return r;
+  }
+  function index(u8) { const r = reader(u8, 0), n = r(), o = {}; for (let k = 0; k < n; k++) { const t = r(), len = r(); o[t] = r.at(); r.skip(len); } return { u8, at: o }; }
   function put(a, o, x, y, s) { const q = xyz(x / 10000, y / 10000); a[o] = q[0]; a[o + 1] = q[1]; a[o + 2] = q[2]; a[o + 3] = x / 10000; a[o + 4] = y / 10000; a[o + 5] = s; }
-  function readFill(u8) {
-    const r = reader(u8), nt = r(), tiles = {}, vs = [], is = []; let base = 0, off = 0;
-    for (let k = 0; k < nt; k++) {
-      const t = r(), nv = r(), ni = r(), v = new Float32Array(nv * 6), ix = new Uint32Array(ni); let x = 0, y = 0, s = 0, p = 0;
-      for (let j = 0; j < nv; j++) { s += r(); x += r(); y += r(); put(v, j * 6, x, y, s); }
-      for (let j = 0; j < ni; j++) { p += r(); ix[j] = p + base; }
-      tiles[t] = { o: off, n: ni, v, base, ix }; vs.push(v); is.push(ix); base += nv; off += ni;
-    }
-    const V2 = gl.createBuffer(), I = gl.createBuffer(); gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, V2); gl.bufferData(gl.ARRAY_BUFFER, base * 24, gl.STATIC_DRAW); let o = 0; for (const v of vs) { gl.bufferSubData(gl.ARRAY_BUFFER, o, v); o += v.byteLength; }
-    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-    for (const [n, c, f] of [["p", 3, 0], ["l", 2, 12], ["s", 1, 20]]) { const a = pFill.a(n); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, c, gl.FLOAT, false, 24, f); }
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, I); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, off * 4, gl.STATIC_DRAW); o = 0; for (const v of is) { gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, o, v); o += v.byteLength; }
-    gl.bindVertexArray(null); return { vao, tiles };
+  function unpackFill(f, t) {
+    if (f.at[t] === undefined) return null;
+    const r = reader(f.u8, f.at[t]), nv = r(), ni = r(), v = new Float32Array(nv * 6), ix = nv < 65535 ? new Uint16Array(ni) : new Uint32Array(ni); let x = 0, y = 0, s = 0, p = 0;
+    for (let j = 0; j < nv; j++) { s += r(); x += r(); y += r(); put(v, j * 6, x, y, s); }
+    for (let j = 0; j < ni; j++) { p += r(); ix[j] = p; }
+    return { v, ix };
   }
-  function readLine(u8) {
-    const r = reader(u8), nt = r(), tiles = {}, vs = []; let base = 0;
-    for (let k = 0; k < nt; k++) {
-      const t = r(), ns = r(), np = r(), v = new Float32Array((ns + np) * 6); let x = 0, y = 0, o = 0;
-      for (let j = 0; j < np; j++) { const ty = r(), n = r(); for (let m = 0; m < n; m++) { x += r(); y += r(); put(v, o, x, y, m ? ty : -1); o += 6; } }
-      tiles[t] = { o: base, n: ns + np - 1 }; vs.push(v); base += ns + np;
-    }
-    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, base * 24, gl.STATIC_DRAW); let o = 0; for (const v of vs) { gl.bufferSubData(gl.ARRAY_BUFFER, o, v); o += v.byteLength; }
-    return { b, tiles };
+  const upload = (kind, data) => { const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, gl.STATIC_DRAW); return b; };
+  function fillTile(f, t) {
+    const d = unpackFill(f, t); if (!d) return null; gl.bindVertexArray(null); const vb = upload(gl.ARRAY_BUFFER, d.v), vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    for (const [n, c, o] of [["p", 3, 0], ["l", 2, 12], ["s", 1, 20]]) { const a = pFill.a(n); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, c, gl.FLOAT, false, 24, o); }
+    const ib = upload(gl.ELEMENT_ARRAY_BUFFER, d.ix); gl.bindVertexArray(null);
+    return { vao, b: [vb, ib], n: d.ix.length, type: d.ix.BYTES_PER_ELEMENT === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT };
   }
-  let parts;
+  function lineTile(f, t) {
+    if (f.at[t] === undefined) return null;
+    const r = reader(f.u8, f.at[t]), ns = r(), np = r(), v = new Float32Array((ns + np) * 6); let x = 0, y = 0, o = 0;
+    for (let j = 0; j < np; j++) { const ty = r(), n = r(); for (let m = 0; m < n; m++) { x += r(); y += r(); put(v, o, x, y, m ? ty : -1); o += 6; } }
+    gl.bindVertexArray(null); const vb = upload(gl.ARRAY_BUFFER, v), vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    for (const [n, c, q] of [["p", 3, 0], ["l", 2, 12], ["p2", 3, 24], ["l2", 2, 36], ["t2", 1, 44]]) { const a = pLine.a(n); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, c, gl.FLOAT, false, 24, q); gl.vertexAttribDivisor(a, 1); }
+    gl.bindVertexArray(null); return { vao, b: [vb], n: ns + np - 1 };
+  }
+  const KINDS = ["land", "lake", "line", "riv"];
+  let files = null, useT = 0;
+  function level(i) { return { f: Object.fromEntries(KINDS.map((k, j) => [k, files[i * 4 + j]])), tiles: new Map() }; }
+  function tile(L, t) {
+    let q = L.tiles.get(t); if (!q) { q = {}; for (const k of KINDS) q[k] = k === "land" || k === "lake" ? fillTile(L.f[k], t) : lineTile(L.f[k], t); L.tiles.set(t, q); }
+    q.used = useT; return q;
+  }
+  function trim(L) {
+    if (L.tiles.size <= KEEP) return;
+    for (const [t, q] of [...L.tiles].sort((a, b) => a[1].used - b[1].used)) { if (L.tiles.size <= KEEP || q.used === useT) break; for (const k of KINDS) if (q[k]) { gl.deleteVertexArray(q[k].vao); q[k].b.forEach(b => gl.deleteBuffer(b)); } L.tiles.delete(t); }
+  }
   function load(ab) {
-    const h = new Uint32Array(ab, 0, 8); let o = 32; parts = []; for (const n of h) { parts.push(new Uint8Array(ab, o, n)); o += n; }
-    const mk = i => ({ land: readFill(parts[i]), lake: readFill(parts[i + 1]), line: readLine(parts[i + 2]), riv: readLine(parts[i + 3]) });
-    lod[0] = mk(0); dirty = true;
-    return () => { if (!lod[1]) { lod[1] = mk(4); parts = null; dirty = true; } };
+    const h = new Uint32Array(ab, 0, 8); let o = 32; files = []; for (const n of h) { files.push(index(new Uint8Array(ab, o, n))); o += n; }
+    lod = [level(0), level(1)]; for (let t = 0; t < NT; t++) tile(lod[0], t); dirty = true;
+  }
+  /* Tiles to draw. Detailed ones are unpacked a few per frame; until then the low detail tile stands in. */
+  function pick(vis, detail, all) {
+    useT++; if (!detail) return vis.map(t => tile(lod[0], t)); let n = 0;
+    const o = vis.map(t => { const H = lod[1]; if (!H.tiles.has(t) && !all && n >= 2) { dirty = true; return tile(lod[0], t); } if (!H.tiles.has(t)) n++; return tile(H, t); });
+    trim(lod[1]); return o;
   }
   /* ---------- drawing ---------- */
   function rot() {
@@ -88,29 +111,24 @@ const Globe = (() => {
     return [ca, -sb * sa, cb * sa, 0, cb, sb, -sa, -sb * ca, cb * ca];   // columns
   }
   const hex = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255);
-  function setColors(a) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, a); }
+  let shown = null;
+  function setColors(a) { if (a === shown) return; shown = a; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.RGBA, gl.UNSIGNED_BYTE, a); }
   let globeCol = null;
   const setGlobeColors = a => { globeCol = a; dirty = true; };
   function tilesFor(test) { const o = []; for (let t = 0; t < NT; t++) if (test(t)) o.push(t); return o; }
-  function pass(L, vis, set, w, col, wd, riv) {
+  function pass(T, set, w, col, wd, riv) {
     gl.useProgram(pFill.p); set(pFill.u); gl.uniform1i(pFill.u.T, 0);
-    for (const f of [L.land, L.lake]) { gl.bindVertexArray(f.vao); for (const t of vis) { const q = f.tiles[t]; if (q) gl.drawElements(gl.TRIANGLES, q.n, gl.UNSIGNED_INT, q.o * 4); } }
-    gl.bindVertexArray(null); gl.useProgram(pLine.p); set(pLine.u); gl.uniform2f(pLine.u.S, w[0] / 2, w[1] / 2);
-    gl.uniform1fv(pLine.u.w, wd); gl.uniform4fv(pLine.u.C, col);
-    const A = ["p", "l", "p2", "l2", "t2"].map(pLine.a), SZ = [3, 2, 3, 2, 1], OF = [0, 12, 24, 36, 44];
-    A.forEach(a => { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); });
-    for (const f of riv ? [L.riv, L.line] : [L.line]) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, f.b);
-      for (const t of vis) { const q = f.tiles[t]; if (!q || q.n < 1) continue; A.forEach((a, i) => gl.vertexAttribPointer(a, SZ[i], gl.FLOAT, false, 24, q.o * 24 + OF[i])); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, q.n); }
-    }
-    A.forEach(a => { gl.vertexAttribDivisor(a, 0); gl.disableVertexAttribArray(a); });
+    for (const k of ["land", "lake"]) for (const t of T) { const q = t[k]; if (q) { gl.bindVertexArray(q.vao); gl.drawElements(gl.TRIANGLES, q.n, q.type, 0); } }
+    gl.useProgram(pLine.p); set(pLine.u); gl.uniform2f(pLine.u.S, w[0] / 2, w[1] / 2); gl.uniform1fv(pLine.u.w, wd); gl.uniform4fv(pLine.u.C, col);
+    for (const k of riv ? ["riv", "line"] : ["line"]) for (const t of T) { const q = t[k]; if (q && q.n > 0) { gl.bindVertexArray(q.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, q.n); } }
+    gl.bindVertexArray(null);
   }
   const colors = o => new Float32Array([0, 1, 2, 3, 4, 5, 6, 7].flatMap(i => { const c = o[i] || ["#000000", 0]; return [...hex(c[0]), c[1]]; }));
   const LINE = colors([["#4a4d50", 1], ["#55585b", 1], ["#7c8084", .9], ["#3f6f92", .8], ["#5aa2d0", .9], ["#5aa2d0", .8], ["#5aa2d0", .7]]);
   const home = () => Math.min(W * .62, H * .46);
   const SMAX = 26000;
   function draw() {
-    if (!lod[0] || !globeCol) return;
+    if (!lod[0] || !globeCol || lost) return;
     const z = V.s / home(), pw = cv.width, ph = cv.height, s = V.s * dpr, oy = V.cy * dpr;
     gl.viewport(0, 0, pw, ph); gl.disable(gl.SCISSOR_TEST); setColors(globeCol);
     const sky = top => { gl.useProgram(pSky.p); gl.uniform2f(pSky.u.S, pw / 2, ph / 2); gl.uniform1f(pSky.u.r, s); gl.uniform2f(pSky.u.M, 0, oy); gl.uniform1i(pSky.u.top, top); gl.drawArrays(gl.TRIANGLES, 0, 3); };
@@ -119,21 +137,21 @@ const Globe = (() => {
     const vis = tilesFor(t => tileC[t][0] * c[0] + tileC[t][1] * c[1] + tileC[t][2] * c[2] > lim);
     const R = new Float32Array(rot()), set = u => { gl.uniformMatrix3fv(u.R, false, R); gl.uniform2f(u.K, 2 * s / pw, 2 * s / ph); gl.uniform2f(u.O, 0, 2 * oy / ph); gl.uniform1i(u.flat_, 0); gl.uniform4f(u.F, 0, 0, 1, 0); };
     const k = dpr * Math.min(1.5, .75 + z * .1), r = opt.rivers ? 1 : 0;
-    pass(lod[1] && s > 1500 ? lod[1] : lod[0], vis, set, [pw, ph], LINE,
+    pass(pick(vis, s > 1500), set, [pw, ph], LINE,
       new Float32Array([1.1 * k, 1.1 * k, opt.states ? .7 * k : 0, z > 3 ? .5 * k : 0, r * .8 * k, z > 5 ? r * .8 * k : 0, z > 14 ? r * .7 * k : 0, 0]), true);
     if (half > .8) sky(1);
     gl.useProgram(null);
   }
   /* A flat map of one area, drawn with the same shapes and copied onto a normal canvas. */
   function flat(out, b, cols, ocean, inner) {
-    if (!lod[0]) return false;
+    if (!lod[0] || lost) return false;
     const fit = Math.min(1, cv.width / out.width, cv.height / out.height), w = Math.floor(out.width * fit), h = Math.floor(out.height * fit), la = (b[1] + b[3]) / 2, ck = Math.max(.3, Math.cos(Math.min(70, Math.abs(la)) * RAD)), world = b[2] - b[0] > 300;
     const kx = world ? 1 : ck, sc = Math.min(w / ((b[2] - b[0]) * kx), h / (b[3] - b[1])) * (world ? 1 : .9), lo = (b[0] + b[2]) / 2, o = hex(ocean);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, w, h); gl.clearColor(...o, 1); gl.clear(gl.COLOR_BUFFER_BIT); setColors(cols);
     const hw = w / 2 / sc / kx, hh = h / 2 / sc, vis = tilesFor(t => { const x = -180 + 15 * (t % 24) + 7.5, y = -90 + 15 * Math.floor(t / 24) + 7.5; let d = Math.abs(x - lo) % 360; d = Math.min(d, 360 - d); return d < hw + 7.6 && Math.abs(y - la) < hh + 7.6; });
     const set = u => { gl.uniformMatrix3fv(u.R, false, new Float32Array(9)); gl.uniform2f(u.K, 2 * sc / w, 2 * sc / h); gl.uniform2f(u.O, 0, 0); gl.uniform1i(u.flat_, 1); gl.uniform4f(u.F, lo, la, kx, world ? 1 : 0); };
     const k = dpr, detail = sc * 7000 / 111000 > 1.5;
-    pass(lod[1] && detail ? lod[1] : lod[0], vis, set, [w, h], colors([["#55585b", 1], ["#55585b", 1], ["#6b6f72", 1], ["#7fa3b3", .8], ["#8fc4da", .9], ["#8fc4da", .9]]),
+    pass(pick(vis, detail && vis.length <= KEEP, true), set, [w, h], colors([["#55585b", 1], ["#55585b", 1], ["#6b6f72", 1], ["#7fa3b3", .8], ["#8fc4da", .9], ["#8fc4da", .9]]),
       new Float32Array([.8 * k, .9 * k, inner ? .8 * k : 0, 0, .7 * k, detail ? .6 * k : 0, 0, 0]), !world);
     gl.disable(gl.SCISSOR_TEST); gl.useProgram(null);
     const c = out.getContext("2d"); c.drawImage(cv, 0, cv.height - h, w, h, 0, 0, out.width, out.height);
@@ -150,11 +168,13 @@ const Globe = (() => {
     return [Math.atan2(X, Z) / RAD, Math.asin(Math.max(-1, Math.min(1, Y))) / RAD];
   }
   /* State under a point, or the nearest small place within `slop` px. */
+  let hitT = {};
   function hit(px, py, slop = 14) {
-    const L = lod[1] || lod[0], at = (x, y) => {
-      const T = L.land.tiles[Math.min(11, Math.floor((y + 90) / 15)) * 24 + Math.min(23, Math.floor((x + 180) / 15))]; if (!T) return -1; const v = T.v, b = T.base, I = T.ix;
+    const at = (x, y) => {
+      const n = Math.min(11, Math.floor((y + 90) / 15)) * 24 + Math.min(23, Math.floor((x + 180) / 15)); if (hitT.n !== n) hitT = { n, d: unpackFill(files[4], n) };
+      if (!hitT.d) return -1; const v = hitT.d.v, I = hitT.d.ix;
       for (let i = 0; i < I.length; i += 3) {
-        const a = (I[i] - b) * 6, c = (I[i + 1] - b) * 6, d = (I[i + 2] - b) * 6, x1 = v[a + 3] - x, x2 = v[c + 3] - x, x3 = v[d + 3] - x;
+        const a = I[i] * 6, c = I[i + 1] * 6, d = I[i + 2] * 6, x1 = v[a + 3] - x, x2 = v[c + 3] - x, x3 = v[d + 3] - x;
         if ((x1 > 0 && x2 > 0 && x3 > 0) || (x1 < 0 && x2 < 0 && x3 < 0)) continue;
         const y1 = v[a + 4] - y, y2 = v[c + 4] - y, y3 = v[d + 4] - y; if ((y1 > 0 && y2 > 0 && y3 > 0) || (y1 < 0 && y2 < 0 && y3 < 0)) continue;
         const p = x1 * y2 - x2 * y1, q = x2 * y3 - x3 * y2, r = x3 * y1 - x1 * y3; if ((p >= 0 && q >= 0 && r >= 0) || (p <= 0 && q <= 0 && r <= 0)) return Math.round(v[a + 5]);
@@ -164,9 +184,10 @@ const Globe = (() => {
     for (const r of [0, slop / 2, slop]) for (let k = 0; k < (r ? 8 : 1); k++) { const g = unproject(px + r * Math.cos(k * Math.PI / 4), py + r * Math.sin(k * Math.PI / 4)); if (!g) continue; const s = at(g[0], g[1]); if (s >= 0) return s; }
     return -1;
   }
+  let odpr = 1;
   function resize() {
-    dpr = Math.min(devicePixelRatio || 1, 3); W = cv.clientWidth; H = cv.clientHeight; if (!W) return;
-    for (const c of [cv, ov]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); } dirty = true;
+    const w = cv.clientWidth, h = cv.clientHeight, d = devicePixelRatio || 1; if (!w) return; W = w; H = h; dpr = Math.min(d, window.AndroidBridge ? 2.5 : 2); odpr = Math.min(d, 3);
+    for (const [c, k] of [[cv, dpr], [ov, odpr]]) { const x = Math.round(W * k), y = Math.round(H * k); if (c.width !== x || c.height !== y) { c.width = x; c.height = y; } } dirty = true;
   }
   /* ---------- moving ---------- */
   let anim = null, vel = null;
@@ -211,7 +232,7 @@ const Globe = (() => {
     if (anim) anim(t);
     if (vel && !vel.hold) { pan(vel.x * dt, vel.y * dt); const f = Math.exp(-dt / 320); vel.x *= f; vel.y *= f; if (Math.hypot(vel.x, vel.y) < .01) vel = null; }
     if (!dirty || document.hidden || !lod[0]) return; dirty = false; draw();
-    g2.setTransform(dpr, 0, 0, dpr, 0, 0); g2.clearRect(0, 0, W, H); drawnCb(g2, W, H, V.s / home());
+    g2.setTransform(odpr, 0, 0, odpr, 0, 0); g2.clearRect(0, 0, W, H); drawnCb(g2, W, H, V.s / home());
   }
-  return { init, load, V, opt, setGlobeColors, flat, project, unproject, hit, fly, flyBox, gestures, home, resize, redraw: () => { dirty = true; }, onDraw: f => { drawnCb = f; }, ready: () => !!lod[1], size: () => [W, H], busy: () => !!(anim || dirty) };
+  return { init, load, V, opt, setGlobeColors, flat, project, unproject, hit, fly, flyBox, gestures, home, resize, redraw: () => { dirty = true; }, onDraw: f => { drawnCb = f; }, ready: () => !!lod[0], tiles: () => lod[1].tiles.size, gl: () => gl, size: () => [W, H], busy: () => !!(anim || dirty) };
 })();

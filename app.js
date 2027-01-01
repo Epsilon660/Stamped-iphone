@@ -17,7 +17,7 @@ function modal(html, done) { const m = $("#modal"); m.innerHTML = '<div class="b
 function closeModal() { const d = modalDone; modalDone = null; $("#modal").classList.remove("on"); $("#modal").innerHTML = ""; if (d) d(); }
 
 /* ---------- marking ---------- */
-const nameOf = (k, i) => k[0] === "@" ? (i != null ? CT.name[i] : D.marks[k][3]) : k.length === 2 ? BYC[k].n : BYC[k.slice(0, 2)].sb[k.slice(3)].n;
+const nameOf = (k, i) => k[0] === "@" ? (i != null ? cName(i) : D.marks[k][3]) : k.length === 2 ? BYC[k].n : BYC[k.slice(0, 2)].sb[k.slice(3)].n;
 function pickStatus(k, i) {
   const own = ownOf(k), p = modal(`<h2>${esc(nameOf(k, i))}</h2>` + [[1, "been"], [2, "lived"], [3, "want"], [0, "mut"]].map(([v, c]) => `<button class="pick ${c}${own === v ? " on" : ""}" data-v="${v}"><i></i><span>${v ? ["", "Been there", "Lived there", "Want to go"][v] : "Not marked"}</span></button>`).join(""));
   p.querySelectorAll(".pick").forEach(b => b.onclick = () => { closeModal(); mark(k, +b.dataset.v, i); });
@@ -35,7 +35,7 @@ function pill(k, i) { const v = statusOf(k), own = ownOf(k); return `<button cla
 const countryRow = c => `<div class="row"><button class="n" data-go="${c.c}" style="display:flex;align-items:center;gap:13px">${flag(c.fi)}<span>${esc(c.n)}</span></button>${pill(c.c)}<button class="chev" data-go="${c.c}" tabindex="-1">›</button></div>`;
 const stateRow = (s, sub) => `<div class="row"><button class="n" data-go="${s.key}" style="display:flex;align-items:center;gap:13px">${flag(s.fi)}<span>${esc(s.n)}${sub ? `<small>${esc(BYC[s.c].n)}</small>` : ""}</span></button>${pill(s.key)}<button class="chev" data-go="${s.key}" tabindex="-1">›</button></div>`;
 function cityRow(k, n, c, s, i, alt) { const st = BYC[c].sb[s]; return `<div class="row"><button class="n" data-go="${esc(k)}"${i != null ? ` data-i="${i}"` : ""} style="display:flex;align-items:center;gap:15px">${flag(BYC[c].fi, 1)}<span>${esc(n)}<small>${BYC[c].st.length > 1 && st ? esc(st.n) + ", " : ""}${esc(BYC[c].n)}${alt ? " · " + esc(alt) : ""}</small></span></button>${pill(k, i)}</div>`; }
-const ctRow = i => cityRow(cityKey(i), CT.name[i], CT.c[i].c, CT.s[i].s, i, CT.alt[i]), cmRow = m => cityRow(m.key, m.n, m.c, m.s, null);
+const ctRow = i => cityRow(cityKey(i), cName(i), cCountry(i).c, cState(i).s, i, cAlt(i)), cmRow = m => cityRow(m.key, m.n, m.c, m.s, null);
 document.addEventListener("click", e => {
   const p = e.target.closest(".pill"); if (p) { pickStatus(p.dataset.k, p.dataset.i != null ? +p.dataset.i : null); return; }
   const g = e.target.closest("[data-go]"); if (g) go(g.dataset.go, g.dataset.i != null ? +g.dataset.i : null);
@@ -132,7 +132,7 @@ function areaPage(a) {
         h = a.t === "world" ? Object.keys(CONT).map(k => group(k, countCities({ t: "cont", k }), M.filter(x => BYC[x.c].k === k).map(cmRow).join(""))).join("") : M.map(cmRow).join("");
       } else if (!CT.n) h = '<div class="none">Loading cities</div>';
       else {
-        let ix = []; const t = i => inArea(a, CT.c[i].c, CT.s[i].s);
+        let ix = []; const t = i => inArea(a, cCountry(i).c, cState(i).s);
         if (q) ix = findCities(q, t, S.max + 1); else { for (let i = 0; i < CT.n; i++) if (t(i) && ok(statusOf(cityKey(i)))) ix.push(i); ix.sort((x, y) => CT.pop[y] - CT.pop[x]); }
         h = ix.slice(0, S.max).map(ctRow).join("") + (ix.length > S.max ? '<button class="btn" data-more>Show more</button>' : "");
       }
@@ -197,7 +197,7 @@ function renderSheet() {
   if (!PL.length) return; const H = $("#sheetHead"), B = $("#sheetBody"), w = { t: "world" };
   if (sel.t === "city") {
     const i = sel.i, m = CM.find(x => x.key === sel.k); if (i == null && !m) { sel = w; return renderSheet(); }
-    if (m) sel.at = m; const c = m ? m.c : CT.c[i].c, s = m ? m.s : CT.s[i].s, n = m ? m.n : CT.name[i];
+    if (m) sel.at = m; const c = m ? m.c : cCountry(i).c, s = m ? m.s : cState(i).s, n = m ? m.n : cName(i);
     H.innerHTML = `<div class="ttl">${flag(BYC[c].fi, 1)}<h2>${esc(n)}<small>${BYC[c].st.length > 1 ? esc(BYC[c].sb[s].n) + ", " : ""}${esc(BYC[c].n)}</small></h2>${X}</div>${markBar(sel.k, i)}`;
     B.innerHTML = `<button class="open" data-go="${c}-${s}">${esc(BYC[c].sb[s].n)}</button><button class="open" data-go="${c}">${esc(BYC[c].n)}</button>`;
   } else if (sel.t === "state") {
@@ -258,14 +258,14 @@ function labels(g, W, H, z) {
   if (z > 4 && CT.n) {
     const minPop = z < 6 ? 3e6 : z < 9 ? 1e6 : z < 14 ? 3e5 : z < 22 ? 8e4 : z < 34 ? 2e4 : z < 50 ? 6e3 : 0, half = Math.hypot(W, H) / 2 / Globe.V.s, a = Math.min(60, Math.asin(Math.min(1, half)) / R + 1), lo = Globe.V.lon, la = Globe.V.lat, dl = Math.min(180, a / Math.max(.05, Math.cos(Math.min(89, Math.abs(la) + a) * R)));
     for (let r = Math.max(0, Math.floor((la - a + 90) / 5)); r <= Math.min(35, Math.floor((la + a + 90) / 5)); r++) for (let q = Math.floor((lo - dl + 180) / 5), n = 0; q <= Math.floor((lo + dl + 180) / 5) && n < 72; q++, n++) {
-      const l = CT.grid.get(r * 72 + ((q % 72) + 72) % 72); if (!l) continue; let c = 0;
-      for (const i of l) { if (CT.pop[i] < minPop) break; const [x, y, d] = Globe.project(CT.lon[i], CT.lat[i]); if (!on(x, y, d)) continue; const k = cityKey(i); if (D.marks[k]) continue; cand.push({ x, y, v: 0, n: CT.name[i], i, k, p: CT.pop[i] }); if (++c > 130) break; }
+      const g0 = r * 72 + ((q % 72) + 72) % 72, l = CT.order.subarray(CT.cell[g0], CT.cell[g0 + 1]); let c = 0;
+      for (const i of l) { if (CT.pop[i] < minPop) break; const [x, y, d] = Globe.project(CT.lon[i], CT.lat[i]); if (!on(x, y, d)) continue; const k = cityKey(i); if (D.marks[k]) continue; cand.push({ x, y, v: 0, n: null, i, k, p: CT.pop[i] }); if (++c > 130) break; }
     }
   }
   cand.sort((a, b) => b.p - a.p); let n = 0;
   for (const c of cand) {
     if (n > 90) break; const r = c.v ? (z > 9 ? 5 : 3.6) : c.p > 1e6 ? 5 : c.p > 2e5 ? 4 : 3; if (!free(c.x - r - 1, c.y - r - 1, r * 2 + 2, r * 2 + 2) && !c.v) continue; n++; dot(c.x, c.y, r, c.v); dots.push(c);
-    if (z > 4 || (c.v && z > 3)) { const f = `600 ${c.p > 1e6 && !c.v ? 12 : 11}px M,sans-serif`, t = c.n; g.font = f; const w = g.measureText(t).width; if (free(c.x - w / 2, c.y + r + 2, w, 12)) text(t, c.x, c.y + r + 12, f); }
+    if (z > 4 || (c.v && z > 3)) { const f = `600 ${c.p > 1e6 && !c.v ? 12 : 11}px M,sans-serif`, t = c.n || cName(c.i); g.font = f; const w = g.measureText(t).width; if (free(c.x - w / 2, c.y + r + 2, w, 12)) text(t, c.x, c.y + r + 12, f); }
   }
 }
 function tapGlobe(x, y) {
@@ -311,7 +311,7 @@ function menu() {
 }
 
 /* ---------- help ---------- */
-const CHANGES = [{ v: "1.0", items: ["First version: globe, countries, states and regions, cities, and passport stamps.", "Works with no signal. No ads, no account."] }];
+const CHANGES = [{ v: "1.0.1", items: ["Zooming in uses much less memory, to stop the page closing on iPhones.", "Map detail loads only for the area on screen."] }, { v: "1.0", items: ["First version: globe, countries, states and regions, cities, and passport stamps.", "Works with no signal. No ads, no account."] }];
 function whatsNew(l, done) { modal(`<h2>What's new</h2>${l.map(c => `<h3>Version ${c.v}</h3><ul>${c.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`).join("")}<button class="btn main" data-close>Got it</button>`, done); }
 function guide() {
   modal(`<h2>How to use Stamped</h2>
@@ -335,22 +335,23 @@ function firstRun() {
 }
 
 /* ---------- start ---------- */
+/* Safari zooms the whole page on a pinch outside the globe; keep the pinch for the globe only. */
+for (const k of ["gesturestart", "gesturechange"]) document.addEventListener(k, e => e.preventDefault(), { passive: false });
 window.onAndroidBack = () => { if ($("#modal").classList.contains("on")) { closeModal(); return true; } if (stack.length) { pop(); return true; } if (sel.t !== "world") { select({ t: "world" }); return true; } if (snap > 1) { setSnap(1); return true; } return false; };
 async function start() {
   if (!standalone && /iPhone|iPad|iPod/.test(navigator.userAgent)) { const b = $("#ios"); b.hidden = false; b.textContent = "To install: tap Share, then Add to Home Screen. Open it from there so your places are kept."; }
   const J = f => fetch("data/" + f).then(r => { if (!r.ok) throw new Error(f); return r; });
-  const [pl, ct, bin] = await Promise.all([J("places.json").then(r => r.json()), J("continents.json").then(r => r.json()), J("map.bin").then(r => r.arrayBuffer())]);
+  const [pl, ct, bin] = await Promise.all([J("places.json").then(r => r.json()), J("continents.json").then(r => r.json()), J("map2.bin").then(r => r.arrayBuffer())]);
   setPlaces(pl, ct); const had = readStore(); if (!had) { D.set.firstAt = Date.now(); D.set.seen = APP_VERSION; }
   try { Globe.init($("#gl"), $("#labels"), SX.length); } catch (e) { $("#loading").textContent = "This phone can't draw the globe. Update Android System WebView in the Play Store, then open Stamped again."; return; }
-  Globe.V.s = Globe.home(); Globe.onDraw(labels); paintGlobe(); const more = Globe.load(bin); $("#loading").remove();
+  Globe.V.s = Globe.home(); Globe.onDraw(labels); paintGlobe(); Globe.load(bin); $("#loading").remove();
   Globe.gestures($("#labels"), tapGlobe); wireSheet(); renderSheet(); setSnap(1); addEventListener("resize", () => { Globe.resize(); setSnap(snap); });
   const hb = Object.keys(E.c).find(c => E.c[c] === LIVED); if (hb) { Globe.V.lon = BYC[hb].p[0]; Globe.V.lat = Math.max(10, Math.min(45, BYC[hb].p[1])); }
   $("#bMenu").onclick = menu; $("#bSearch").onclick = searchPage; $("#bShare").onclick = shareMap; $("#bRandom").onclick = random;
   document.fonts && document.fonts.load("700 12px M").then(() => Globe.redraw());
   const seen = D.set.seen; D.set.seen = APP_VERSION; save();
   if (!had) firstRun(); else if (seen && newer(APP_VERSION, seen)) whatsNew(CHANGES.filter(c => newer(c.v, seen)), () => tip("globe")); else tip("globe");
-  setTimeout(more, 250);
-  J("cities.txt").then(r => r.text()).then(t => setTimeout(() => { parseCities(t); Globe.redraw(); refreshTop(); window.__ready = true; }, 300));
+  J("cities.txt").then(r => r.arrayBuffer()).then(t => setTimeout(() => { parseCities(new Uint8Array(t)); Globe.redraw(); refreshTop(); window.__ready = true; }, 300));
   if (!Bridge && navigator.storage && navigator.storage.persist) navigator.storage.persist();
   if (!Bridge && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
 }
