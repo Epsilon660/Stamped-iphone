@@ -78,16 +78,24 @@ document.addEventListener("click", e => { if (e.target.closest("[data-back]")) p
 
 const areaName = a => a.t === "world" ? "World" : a.t === "cont" ? CONT[a.k] : a.t === "country" ? BYC[a.c].n : BYC[a.c].sb[a.s].n;
 const FILT = [["marked", "Marked"], ["all", "All"], ["1", "Been"], ["2", "Lived"], ["3", "Want"], ["0", "Not marked"]];
+const RGB = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+/* One colour per state, then the sea, then one on/off entry per country for its state borders. */
+function paint(colorOf, sea, borders) {
+  const o = new Uint8Array((SX.length + 1 + PL.length) * 4); SX.forEach((s, i) => o.set([...colorOf(s), 255], i * 4));
+  o.set([...sea, 255], SX.length * 4); PL.forEach((c, i) => { if (borders(c.c)) o[(SX.length + 1 + i) * 4 + 3] = 255; }); return o;
+}
+/* A country split into states but with none marked yet keeps its own colour. */
+const splitColor = s => { const c = E.c[s.c] || 0; return !isSplit(s.c) || c === WANT && !E.s[s.key] || (c && !BYC[s.c].st.some(x => E.s[x.key])) ? c : E.s[s.key] || 0; };
+const PAL = COL.map(RGB);
 function mapColors(a) {
-  const o = new Uint8Array((SX.length + 1) * 4), rgb = COL.map(h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16))), off = [212, 229, 198];
-  SX.forEach((s, i) => { const inside = inArea(a, s.c, s.s), c = !inside ? off : a.t === "country" && BYC[a.c].st.length > 1 || a.t === "state" ? rgb[E.s[s.key] || (BYC[s.c].st.length > 1 ? 0 : E.c[s.c]) || 0] : rgb[E.c[s.c] || 0]; o.set([...c, 255], i * 4); });
-  o.set([159, 188, 200, 255], SX.length * 4); return o;
+  const off = [212, 229, 198], by = a.t === "country" || a.t === "state";
+  return paint(s => !inArea(a, s.c, s.s) ? off : PAL[a.t === "state" ? E.s[s.key] || 0 : by ? splitColor(s) : E.c[s.c] || 0], [159, 188, 200], c => by && c === a.c && isSplit(c));
 }
 const CBOX = { AF: [-26, -36, 58, 38], AN: [-180, -90, 180, -58], AS: [25, -12, 150, 56], EU: [-25, 34, 62, 72], NA: [-170, 6, -50, 74], OC: [110, -48, 180, 20], SA: [-92, -57, -32, 14] };
 const boxOf = a => a.t === "world" ? [-180, -62, 180, 84] : a.t === "cont" ? CBOX[a.k] : a.t === "country" ? (a.c === "US" ? [-172, 17, -64, 72] : BYC[a.c].b) : BYC[a.c].sb[a.s].b;
 function areaPage(a) {
-  const S = { tab: a.t === "state" || (a.t === "country" && BYC[a.c].st.length < 2) ? "cities" : "main", q: "", f: "marked", shut: {}, max: 100 };
-  const c = a.c && BYC[a.c], main = a.t === "country" ? regionWord(a.c) : "Countries", hasMain = a.t !== "state" && !(c && c.st.length < 2);
+  const S = { tab: a.t === "state" || (a.t === "country" && !isSplit(a.c)) ? "cities" : "main", q: "", f: "marked", shut: {}, max: 100 };
+  const c = a.c && BYC[a.c], main = a.t === "country" ? regionWord(a.c) : "Countries", hasMain = a.t !== "state" && !(c && !isSplit(a.c));
   const crumbs = [["World", "world"]]; if (c) crumbs.push([CONT[c.k], "~" + c.k]); if (a.t === "state") crumbs.push([c.n, c.c]); crumbs.push([areaName(a)]); if (a.t === "world") crumbs.shift();
   if (S.tab === "main" && a.t === "country" && !countStates(a.c).slice(1).some(Boolean)) S.f = "all";
   const o = push(areaName(a), p => {
@@ -104,16 +112,17 @@ function areaPage(a) {
       if (a.t !== "country") return;
       const wiki = encodeURIComponent(c.n.replace(/ /g, "_")); let time = "";
       if (c.cap) try { const d = new Date(), t = new Intl.DateTimeFormat("en-GB", { timeZone: c.cap[2], hour: "2-digit", minute: "2-digit" }).format(d), z = (new Intl.DateTimeFormat("en-US", { timeZone: c.cap[2], timeZoneName: "longOffset" }).formatToParts(d).find(x => x.type === "timeZoneName") || {}).value || ""; time = t + " · " + (z.replace("GMT", "UTC").replace(/([+-])0(\d)/, "$1$2").replace(":00", "") || "UTC"); } catch (e) { }
-      q.innerHTML = markBar(c.c) + `<div style="height:12px"></div>` + (c.cap ? `<div class="two"><div class="tile"><small>LOCAL TIME</small>${time || "Not known"}</div><div class="tile"><small>CAPITAL</small>${esc(c.cap[0])}</div></div>` : "") + climate(c) +
+      q.innerHTML = markBar(c.c) + (canSplit(c.c) ? `<button class="pick splitrow${isSplit(c.c) ? " on" : ""}"><span>Split into ${regionWord(c.c).toLowerCase()}<small>${c.st.length} of them, on the map and in lists</small></span><b class="sw"></b></button>` : "") + `<div style="height:12px"></div>` + (c.cap ? `<div class="two"><div class="tile"><small>LOCAL TIME</small>${time || "Not known"}</div><div class="tile"><small>CAPITAL</small>${esc(c.cap[0])}</div></div>` : "") + climate(c) +
         `<div class="two"><a class="tile" href="https://en.wikipedia.org/wiki/${wiki}" target="_blank" rel="noopener">Wikipedia</a><a class="tile" href="https://en.wikivoyage.org/wiki/${wiki}" target="_blank" rel="noopener">Wikivoyage</a></div>`;
+      const sp = $(".splitrow", q); if (sp) sp.onclick = () => { setSplit(c.c, !isSplit(c.c)); stack.pop().p.remove(); paintGlobe(); areaPage(a); };
       wireMark(q); const k = $(".clim", q); if (k) k.onclick = () => { D.set.unit = D.set.unit === "F" ? "C" : "F"; save(); info(); };
     };
     const head = () => {
       $(".cnts", p).innerHTML = (a.t === "state" ? "" : `<div><span>${main}</span>${cntHtml(a.t === "country" ? countStates(a.c) : countCountries(a))}</div>`) + `<div><span>Cities</span>${cntHtml(countCities(a))}</div>`;
-      if (a.t === "country" && c.st.length < 2) $(".cnts", p).firstElementChild.remove();
+      if (a.t === "country" && !hasMain) $(".cnts", p).firstElementChild.remove();
       const s = a.t === "state" ? null : setsFor(a); $(".st", p).innerHTML = s ? strip(...s) : "";
       const cv = $("canvas", p), d = Math.min(devicePixelRatio || 1, 3), w = cv.clientWidth || 340; cv.width = w * d; cv.height = w * d * (a.t === "world" ? .46 : .5); cv.style.height = "auto";
-      Globe.flat(cv, boxOf(a), mapColors(a), "#9fbcc8", a.t === "country" || a.t === "state");
+      Globe.flat(cv, boxOf(a), mapColors(a), "#9fbcc8");
     };
     const ok = v => S.q ? true : S.f === "all" ? true : S.f === "marked" ? v > 0 : v === +S.f;
     const list = () => {
@@ -150,6 +159,18 @@ function climate(c) {
 function markBar(k, i) { const v = statusOf(k); return `<div class="mark" data-mk="${esc(k)}"${i != null ? ` data-mi="${i}"` : ""}>${[1, 2, 3].map(x => `<button class="${ST_CLASS[x]}${v === x ? " on" : ""}" data-v="${x}"><span>${ST_NAME[x]}</span></button>`).join("")}</div>`; }
 function wireMark(r) { r.querySelectorAll(".mark button").forEach(b => b.onclick = e => { e.stopPropagation(); const m = b.parentNode, k = m.dataset.mk, v = +b.dataset.v; mark(k, ownOf(k) === v ? 0 : v, m.dataset.mi != null ? +m.dataset.mi : null); }); }
 
+/* ---------- which countries split into states ---------- */
+function splitPage() {
+  push("Split", p => {
+    p.innerHTML = `<div class="phead">${backBtn}<div class="crumb">Countries split into states</div></div><div class="scroll"><p class="none" style="padding-top:0">Turn on the countries you want broken down. The rest stay whole.</p><div class="stick" style="padding-top:0"><div class="find" style="margin-top:0"><input type="search" placeholder="Search countries" autocomplete="off" autocorrect="off" spellcheck="false"><button data-none>Turn all off</button></div></div><div class="list"></div></div>`;
+    const inp = $("input", p), L = $(".list", p), top = PL.filter(c => isSplit(c.c)).map(c => c.c);      // order stays put while tapping
+    const grp = c => top.includes(c.c) ? 0 : E.c[c.c] ? 1 : 2, H = ["Split now", "Other places you marked", "Everywhere else"];
+    const rows = () => { const Q = spell(inp.value); let last = -1; L.innerHTML = PL.filter(c => canSplit(c.c) && (!Q.length || Q.some(v => c.nn.includes(v)))).sort((a, b) => grp(a) - grp(b) || byName(a, b)).map(c => { const g = grp(c), h = g !== last && !Q.length ? `<h3 class="gh">${H[g]}</h3>` : ""; last = g; return h + `<button class="pick${isSplit(c.c) ? " on" : ""}" data-c="${c.c}">${flag(c.fi)}<span>${esc(c.n)}<small>${c.st.length} ${regionWord(c.c).toLowerCase()}</small></span><b class="sw"></b></button>`; }).join("") || '<div class="none">No match for that name</div>'; };
+    L.onclick = e => { const b = e.target.closest("[data-c]"); if (!b) return; const on = !isSplit(b.dataset.c); setSplit(b.dataset.c, on); b.classList.toggle("on", on); paintGlobe(); };
+    $("[data-none]", p).onclick = () => { D.set.split = []; save(true); paintGlobe(); rows(); }; inp.oninput = rows; rows();
+  });
+}
+
 /* ---------- passport ---------- */
 function passport(tab = "world") {
   push("Passport", p => {
@@ -158,7 +179,7 @@ function passport(tab = "world") {
       const go = s => s.id === "w" || s.id === "ct" || s.id === "h" || s.id === "mv" || s.id === "co" ? "world" : s.id[0] === "k" ? "~" + s.id.slice(1) : s.id.slice(1);
       const sec = s => { const nx = nextOf(s), g = s.tiers.filter(t => t.got).length; return `<div class="pass"><div class="hd"><h3>${esc(s.title)}</h3><button data-all="${s.id}">ALL STAMPS ›</button></div><div class="hd"><span><b>${s.have}${s.total ? " / " + s.total : s.id === "w" ? " / " + PL.length : ""}</b> ${s.unit}${s.total || s.id === "w" ? ` <b class="gold">${(100 * s.have / (s.total || PL.length)).toFixed(1)}%</b>` : ""}</span><button data-go="${go(s)}">LIST ›</button></div>${g ? `<div class="desk">${s.tiers.map((t, i) => t.got ? stamp(s, i, tiltOf(s, i)) : "").join("")}</div>` : ""}<p class="hint">${nx ? `${nx.n - s.have} to go to ${esc(nx.t)}` : "Every stamp collected"}</p></div>`; };
       const L = tab === "world" ? A.world : tab === "cont" ? A.cont : A.states.filter(s => s.have).sort((a, b) => b.have - a.have), y = $(".scroll", p), top = y ? y.scrollTop : 0;
-      p.innerHTML = `<div class="phead">${backBtn}<div class="kick">PASSPORT</div><h2>${n} stamp${n === 1 ? "" : "s"}</h2></div><div class="ptab">${T.map(([k, t]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${t}</button>`).join("")}</div><div class="scroll">${L.map(sec).join("") || '<p class="none">Mark a state or region and its stamps show up here.</p>'}${tab === "states" ? '<button class="btn" data-full>Full collection</button>' : ""}</div>`;
+      p.innerHTML = `<div class="phead">${backBtn}<div class="kick">PASSPORT</div><h2>${n} stamp${n === 1 ? "" : "s"}</h2></div><div class="ptab">${T.map(([k, t]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${t}</button>`).join("")}</div><div class="scroll">${L.map(sec).join("") || '<p class="none">Stamps show up here for countries you split into states. Pick them in Menu, Countries split into states.</p>'}${tab === "states" ? '<button class="btn" data-full>Full collection</button>' : ""}</div>`;
       $(".scroll", p).scrollTop = top;
       p.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; $(".scroll", p).scrollTop = 0; draw(); });
       p.querySelectorAll("[data-all]").forEach(b => b.onclick = () => collection(b.dataset.all)); const f = $("[data-full]", p); if (f) f.onclick = () => collection("states");
@@ -183,7 +204,7 @@ function searchPage() {
     const inp = $("input", p), run = () => {
       const Q = spell(inp.value), q = Q[0], L = $(".list", p); if (!q) { L.innerHTML = '<div class="none">Type any part of a name. Tap Mark to add it, or the name to see it on the globe.</div>'; return; }
       const f = (l, n) => l.filter(x => Q.some(v => x.nn.includes(v))).sort((a, b) => b.nn.startsWith(q) - a.nn.startsWith(q) || byName(a, b)).slice(0, n);
-      L.innerHTML = f(PL, 6).map(countryRow).join("") + f(SX.filter(s => BYC[s.c].st.length > 1), 6).map(s => stateRow(s, 1)).join("") + findCities(q, null, 50).map(ctRow).join("") || `<div class="none">${CT.n ? "No match for that name" : "Loading cities"}</div>`;
+      L.innerHTML = f(PL, 6).map(countryRow).join("") + f(SX.filter(s => isSplit(s.c)), 6).map(s => stateRow(s, 1)).join("") + findCities(q, null, 50).map(ctRow).join("") || `<div class="none">${CT.n ? "No match for that name" : "Loading cities"}</div>`;
     };
     inp.oninput = run; stack[stack.length - 1].update = run; run(); setTimeout(() => inp.focus(), 60);
   });
@@ -199,15 +220,15 @@ function renderSheet() {
     const i = sel.i, m = CM.find(x => x.key === sel.k); if (i == null && !m) { sel = w; return renderSheet(); }
     if (m) sel.at = m; const c = m ? m.c : cCountry(i).c, s = m ? m.s : cState(i).s, n = m ? m.n : cName(i);
     H.innerHTML = `<div class="ttl">${flag(BYC[c].fi, 1)}<h2>${esc(n)}<small>${BYC[c].st.length > 1 ? esc(BYC[c].sb[s].n) + ", " : ""}${esc(BYC[c].n)}</small></h2>${X}</div>${markBar(sel.k, i)}`;
-    B.innerHTML = `<button class="open" data-go="${c}-${s}">${esc(BYC[c].sb[s].n)}</button><button class="open" data-go="${c}">${esc(BYC[c].n)}</button>`;
+    B.innerHTML = `${isSplit(c) ? `<button class="open" data-go="${c}-${s}">${esc(BYC[c].sb[s].n)}</button>` : ""}<button class="open" data-go="${c}">${esc(BYC[c].n)}</button>`;
   } else if (sel.t === "state") {
     const c = BYC[sel.c], s = c.sb[sel.s];
     H.innerHTML = `<div class="ttl">${flag(s.fi)}<h2>${esc(s.n)}<small>${esc(c.n)}</small></h2>${X}</div>${markBar(s.key)}<button class="open" data-go="${s.key}">Cities ›</button>`;
     B.innerHTML = `<button class="open" data-go="${c.c}">${esc(c.n)} ›</button>`;
   } else if (sel.t === "country") {
-    const c = BYC[sel.c], st = sel.s && c.st.length > 1 ? c.sb[sel.s] : null;
-    H.innerHTML = `<div class="ttl">${flag(c.fi)}<h2>${esc(c.n)}<small>${CONT[c.k]}${c.cap ? " · " + esc(c.cap[0]) : ""}</small></h2>${X}</div>${markBar(c.c)}<button class="open" data-go="${c.c}">${c.st.length > 1 ? regionWord(c.c) + " and cities" : "Cities and details"} ›</button>`;
-    B.innerHTML = `${st ? `<div class="none">You tapped</div>${stateRow(st)}<div style="height:14px"></div>` : ""}<div class="cnts">${c.st.length > 1 ? `<div><span>${regionWord(c.c)}</span>${cntHtml(countStates(c.c))}</div>` : ""}<div><span>Cities</span>${cntHtml(countCities({ t: "country", c: c.c }))}</div></div>`;
+    const c = BYC[sel.c], st = sel.s && isSplit(c.c) ? c.sb[sel.s] : null;
+    H.innerHTML = `<div class="ttl">${flag(c.fi)}<h2>${esc(c.n)}<small>${CONT[c.k]}${c.cap ? " · " + esc(c.cap[0]) : ""}</small></h2>${X}</div>${markBar(c.c)}<button class="open" data-go="${c.c}">${isSplit(c.c) ? regionWord(c.c) + " and cities" : "Cities and details"} ›</button>`;
+    B.innerHTML = `${st ? `<div class="none">You tapped</div>${stateRow(st)}<div style="height:14px"></div>` : ""}<div class="cnts">${isSplit(c.c) ? `<div><span>${regionWord(c.c)}</span>${cntHtml(countStates(c.c))}</div>` : ""}<div><span>Cities</span>${cntHtml(countCities({ t: "country", c: c.c }))}</div></div>`;
   } else {
     H.innerHTML = `<div class="ttl"><h2><button data-go="world" style="font-weight:700">World ›</button></h2>${X}</div><div class="cnts"><div><span>Countries</span>${cntHtml(countCountries(w))}</div><div><span>Cities</span>${cntHtml(countCities(w))}</div></div>`;
     const conts = Object.keys(CONT);
@@ -238,11 +259,7 @@ function wireSheet() {
 }
 
 /* ---------- globe colours and labels ---------- */
-function paintGlobe() {
-  const o = new Uint8Array((SX.length + 1) * 4), rgb = COL.map(h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16)));
-  SX.forEach((s, i) => o.set([...rgb[(D.set.states && BYC[s.c].st.length > 1 && E.c[s.c] !== WANT ? E.s[s.key] : E.c[s.c]) || 0], 255], i * 4));
-  o.set([27, 107, 165, 255], SX.length * 4); Object.assign(Globe.opt, { states: !!D.set.states, rivers: D.set.rivers !== false }); Globe.setGlobeColors(o);
-}
+function paintGlobe() { Globe.opt.rivers = D.set.rivers !== false; Globe.setGlobeColors(paint(s => PAL[splitColor(s)], [27, 107, 165], isSplit)); }
 let dots = [];
 function labels(g, W, H, z) {
   const boxes = [], R = Math.PI / 180; dots = []; const free = (x, y, w, h) => { for (const b of boxes) if (x < b[2] && x + w > b[0] && y < b[3] && y + h > b[1]) return false; boxes.push([x, y, x + w, y + h]); return true; };
@@ -252,7 +269,7 @@ function labels(g, W, H, z) {
   const text = (t, x, y, f, col) => { g.font = f; g.lineWidth = 3; g.strokeStyle = "rgba(255,255,255,.75)"; g.strokeText(t, x, y); g.fillStyle = col || "#15181a"; g.fillText(t, x, y); };
   if (sel.t === "city") { const m = sel.at, lon = m ? m.lon : CT.lon[sel.i], lat = m ? m.lat : CT.lat[sel.i], [x, y, d] = Globe.project(lon, lat); if (on(x, y, d)) { g.beginPath(); g.arc(x, y, 15, 0, 7); g.lineWidth = 3; g.strokeStyle = "#10202c"; g.stroke(); g.lineWidth = 1.5; g.strokeStyle = "#fff"; g.stroke(); } }
   if (z > 1.9 && z < 11) for (const c of [...PL].sort((a, b) => b.a - a.a)) { const need = 9 / Math.sqrt(c.a + .03); if (z < need * 1.5) continue; const [x, y, d] = Globe.project(c.p[0], c.p[1]); if (d < .35 || !on(x, y, d)) continue; const t = c.n.toUpperCase(); g.font = "700 11px M,sans-serif"; const w = g.measureText(t).width; if (w > z * 32 * Math.sqrt(c.a) * .5 + 30) continue; if (free(x - w / 2, y - 8, w, 14)) text(t, x, y + 3, "700 11px M,sans-serif", "#3c4347"); }
-  if (D.set.states && z > 3.5) for (const s of SX) { if (BYC[s.c].st.length < 2) continue; const w0 = (s.b[2] - s.b[0]), h0 = s.b[3] - s.b[1], px = Globe.V.s * R; if (w0 * px < 46 || w0 > 90) continue; const [x, y, d] = Globe.project((s.b[0] + s.b[2]) / 2, (s.b[1] + s.b[3]) / 2); if (d < .3 || !on(x, y, d)) continue; g.font = "600 10.5px M,sans-serif"; const w = g.measureText(s.n).width; if (w > w0 * px * 1.1) continue; if (free(x - w / 2, y - 8, w, 13)) text(s.n, x, y + 3, "600 10.5px M,sans-serif", "#4b5358"); }
+  if (z > 3.5) for (const s of SX) { if (!isSplit(s.c)) continue; const w0 = (s.b[2] - s.b[0]), h0 = s.b[3] - s.b[1], px = Globe.V.s * R; if (w0 * px < 46 || w0 > 90) continue; const [x, y, d] = Globe.project((s.b[0] + s.b[2]) / 2, (s.b[1] + s.b[3]) / 2); if (d < .3 || !on(x, y, d)) continue; g.font = "600 10.5px M,sans-serif"; const w = g.measureText(s.n).width; if (w > w0 * px * 1.1) continue; if (free(x - w / 2, y - 8, w, 13)) text(s.n, x, y + 3, "600 10.5px M,sans-serif", "#4b5358"); }
   if (D.set.cities === false) return;
   const cand = []; if (z > 2) for (const m of CM) { const [x, y, d] = Globe.project(m.lon, m.lat); if (on(x, y, d)) cand.push({ x, y, v: m.v, n: m.n, k: m.key, p: 1e9 }); }
   if (z > 4 && CT.n) {
@@ -273,13 +290,13 @@ function tapGlobe(x, y) {
   const z = Globe.V.s / Globe.home();
   if (b && (z > 4 || bd < 10)) return select({ t: "city", k: b.k, i: b.i });
   const i = Globe.hit(x, y); if (i < 0 || !SX[i]) { if (sel.t !== "world") select({ t: "world" }); return; }
-  select({ t: D.set.states && BYC[SX[i].c].st.length > 1 && z > 2 ? "state" : "country", c: SX[i].c, s: SX[i].s });
+  select({ t: isSplit(SX[i].c) && z > 2 ? "state" : "country", c: SX[i].c, s: SX[i].s });
 }
 
 /* ---------- share, random, menu ---------- */
 function shareMap() {
   const c = document.createElement("canvas"), w = 1080, h = 1000; c.width = w; c.height = h; const g = c.getContext("2d"), a = { t: "world" }, m = document.createElement("canvas"); m.width = 1000; m.height = 470;
-  Globe.flat(m, boxOf(a), mapColors(a), "#1b4f72", false); g.fillStyle = "#1e1e1e"; g.fillRect(0, 0, w, h); g.textAlign = "center"; g.fillStyle = "#f4f4f4"; g.font = "700 60px M,sans-serif"; g.fillText("Where I've been", w / 2, 105); g.drawImage(m, 40, 155);
+  Globe.flat(m, boxOf(a), mapColors(a), "#1b4f72"); g.fillStyle = "#1e1e1e"; g.fillRect(0, 0, w, h); g.textAlign = "center"; g.fillStyle = "#f4f4f4"; g.font = "700 60px M,sans-serif"; g.fillText("Where I've been", w / 2, 105); g.drawImage(m, 40, 155);
   const A = countCountries(a), B = countCities(a), T = [[A[1] + A[2], "countries"], [B[1] + B[2], "cities"], [Math.round(100 * (A[1] + A[2]) / PL.length) + "%", "of the world"]];
   T.forEach(([n, t], i) => { const x = 200 + i * 340; g.fillStyle = COL[1]; g.font = "700 84px M,sans-serif"; g.fillText(n, x, 760); g.fillStyle = "#c4c4c4"; g.font = "500 32px M,sans-serif"; g.fillText(t, x, 812); });
   [["Been", 1], ["Lived", 2], ["Want to go", 3]].forEach(([t, i], k) => { const x = 250 + k * 250; g.fillStyle = COL[i]; g.beginPath(); g.arc(x, 900, 13, 0, 7); g.fill(); g.textAlign = "left"; g.fillStyle = "#f4f4f4"; g.font = "500 30px M,sans-serif"; g.fillText(t, x + 26, 911); });
@@ -298,32 +315,32 @@ function doRestore() {
   const i = el('<input type="file" accept="application/json,.json" hidden>'); document.body.append(i);
   i.onchange = async () => {
     const f = i.files[0]; i.remove(); if (!f) return; let b; try { b = checkBackup(await f.text()); } catch (e) { return toast(e.message); }
-    const n = Object.keys(b.marks).length, have = Object.keys(D.marks).length, put = () => { closeModal(); D.marks = b.marks; for (const k of ["states", "cities", "rivers", "unit"]) if (k in b.set) D.set[k] = b.set[k]; save(true); D.set.backupAt = Date.now(); save(); home(); select({ t: "world" }); refresh(); toast(n + " places loaded" + (b.skipped ? ", " + b.skipped + " not recognised" : "")); };
+    const n = Object.keys(b.marks).length, have = Object.keys(D.marks).length, put = () => { closeModal(); D.marks = b.marks; for (const k of ["cities", "rivers", "unit"]) if (k in b.set) D.set[k] = b.set[k]; D.set.split = startSplit(b.set, b.marks); save(true); D.set.backupAt = Date.now(); save(); home(); select({ t: "world" }); refresh(); toast(n + " places loaded" + (b.skipped ? ", " + b.skipped + " not recognised" : "")); };
     if (!have) return put(); const p = modal(`<h2>Replace your places?</h2><p>This file has ${n} places. They replace the ${have} on this phone now.</p><button class="btn main" data-y>Replace</button><button class="btn" data-close>Keep what I have</button>`); $("[data-y]", p).onclick = put;
   }; i.click();
 }
 function menu() {
   const sw = (k, t) => `<button class="pick${D.set[k] !== false && D.set[k] ? " on" : ""}" data-s="${k}"><span>${t}</span><b class="sw"></b></button>`;
-  const p = modal(`<h2>Menu</h2>${[["pass", "Passport"], ["list", "All my places"], ["share", "Share my map"]].map(([k, t]) => `<button class="pick" data-m="${k}"><span>${t}</span><em>›</em></button>`).join("")}<h3>On the globe</h3>${sw("states", "Color by state or region")}${sw("cities", "City names")}${sw("rivers", "Rivers")}<h3>Keep your places safe</h3>${[["bk", "Save a backup"], ["rs", "Load places from a file"]].map(([k, t]) => `<button class="pick" data-m="${k}"><span>${t}</span><em>›</em></button>`).join("")}<h3>Help</h3>${[["guide", "How to use Stamped"], ["tips", "Show the tips again"], ["new", "What's new"], ["about", "About"]].map(([k, t]) => `<button class="pick" data-m="${k}"><span>${t}</span><em>${k === "about" ? ver() : "›"}</em></button>`).join("")}`);
+  const p = modal(`<h2>Menu</h2>${[["pass", "Passport"], ["list", "All my places"], ["share", "Share my map"]].map(([k, t]) => `<button class="pick" data-m="${k}"><span>${t}</span><em>›</em></button>`).join("")}<h3>On the globe</h3><button class="pick" data-m="split"><span>Countries split into states</span><em>${D.set.split.filter(isSplit).length} ›</em></button>${sw("cities", "City names")}${sw("rivers", "Rivers")}<h3>Keep your places safe</h3>${[["bk", "Save a backup"], ["rs", "Load places from a file"]].map(([k, t]) => `<button class="pick" data-m="${k}"><span>${t}</span><em>›</em></button>`).join("")}<h3>Help</h3>${[["guide", "How to use Stamped"], ["tips", "Show the tips again"], ["new", "What's new"], ["about", "About"]].map(([k, t]) => `<button class="pick" data-m="${k}"><span>${t}</span><em>${k === "about" ? ver() : "›"}</em></button>`).join("")}`);
   p.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { const k = b.dataset.s; D.set[k] = !D.set[k]; save(); b.classList.toggle("on", D.set[k]); paintGlobe(); });
-  const F = { pass: () => passport(), list: () => areaPage({ t: "world" }), share: shareMap, bk: doBackup, rs: doRestore, guide, tips: () => { D.set.tips = {}; D.set.noTips = false; save(); toast("Tips are back on"); setTimeout(() => tip("globe"), 300); }, new: () => whatsNew(CHANGES), about };
+  const F = { split: splitPage, pass: () => passport(), list: () => areaPage({ t: "world" }), share: shareMap, bk: doBackup, rs: doRestore, guide, tips: () => { D.set.tips = {}; D.set.noTips = false; save(); toast("Tips are back on"); setTimeout(() => tip("globe"), 300); }, new: () => whatsNew(CHANGES), about };
   p.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { closeModal(); F[b.dataset.m](); });
 }
 
 /* ---------- help ---------- */
-const CHANGES = [{ v: "1.0.1", items: ["Zooming in uses much less memory, to stop the page closing on iPhones.", "Map detail loads only for the area on screen."] }, { v: "1.0", items: ["First version: globe, countries, states and regions, cities, and passport stamps.", "Works with no signal. No ads, no account."] }];
+const CHANGES = [{ v: "1.1", items: ["You choose which countries split into states or regions: Menu, Countries split into states, or the switch on a country's page.", "State borders, state lists and state stamps now show only for those countries. Nothing you marked is lost when one is off."] }, { v: "1.0.1", items: ["Zooming in uses much less memory, to stop the page closing on iPhones.", "Map detail loads only for the area on screen."] }, { v: "1.0", items: ["First version: globe, countries, states and regions, cities, and passport stamps.", "Works with no signal. No ads, no account."] }];
 function whatsNew(l, done) { modal(`<h2>What's new</h2>${l.map(c => `<h3>Version ${c.v}</h3><ul>${c.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`).join("")}<button class="btn main" data-close>Got it</button>`, done); }
 function guide() {
   modal(`<h2>How to use Stamped</h2>
   <h3>Mark a place</h3><ul><li>Tap a country on the globe, then Been, Lived or Want. Tap the same one again to clear it.</li><li>Or tap the search button and type any country, state or city.</li><li>Marking a city also marks its state and country. Those show with no outline around the word.</li></ul>
-  <h3>The globe</h3><ul><li>Drag to spin, pinch to zoom, double tap to zoom in.</li><li>City names appear as you zoom in. Tap one to mark it.</li><li>Menu, Color by state shows the states you've been to. Zoom in and tap a state to mark it.</li></ul>
+  <h3>The globe</h3><ul><li>Drag to spin, pinch to zoom, double tap to zoom in.</li><li>City names appear as you zoom in. Tap one to mark it.</li><li>Menu, Countries split into states lets you pick which countries break down. Zoom in and tap a state to mark it.</li></ul>
   <h3>Lists</h3><ul><li>Pull up the bottom panel for continents and cities. Tap a name to open it.</li><li>The Marked button changes what the list shows: All, Been, Lived, Want or Not marked.</li></ul>
   <h3>Passport</h3><ul><li>You earn stamps as you mark places. All Stamps shows what's left.</li></ul>
   <h3>Top buttons</h3><ul><li>Share makes a picture of your map.</li><li>The crossed arrows show you somewhere you haven't been.</li></ul>
   <h3>Backup</h3><ul><li>Your places stay on this phone only. Menu, Save a backup makes a file you can load on another phone.</li></ul><button class="btn main" data-close>Got it</button>`);
 }
 function about() { modal(`<h2>Stamped ${ver()}</h2><p>No ads, no account, no tracking. ${Bridge ? "The app doesn't have permission to use the internet." : "Everything stays on this phone."} Wikipedia and Wikivoyage buttons open your browser.</p><h3>Where the data comes from</h3><ul><li>Map: Natural Earth (public domain)</li><li>Cities: GeoNames (CC BY 4.0)</li><li>Climate: NOAA GHCN-Daily</li><li>Flags: flag-icons (MIT), us-state-flags (ISC)</li><li>Font: Montserrat (OFL)</li></ul><p class="mut">Borders are a guide, not a position on any dispute.</p><button class="btn main" data-close>Close</button>`); }
-const TIPS = { globe: ["Your globe", ["Tap a country to mark it Been, Lived or Want.", "Pinch to zoom in and city names appear.", "Pull up the panel at the bottom for lists and your passport."]], lists: ["Lists", ["Tap the button on the right of a name to change it.", "Tap Marked to show every place, not only yours."]], country: ["Inside a country", ["Mark the whole country at the top, or its states and cities below.", "Tap the climate box to switch between °F and °C."]], passport: ["Passport", ["Stamps appear as you mark places.", "All Stamps shows the ones you can still earn."]] };
+const TIPS = { globe: ["Your globe", ["Tap a country to mark it Been, Lived or Want.", "Pinch to zoom in and city names appear.", "Pull up the panel at the bottom for lists and your passport."]], lists: ["Lists", ["Tap the button on the right of a name to change it.", "Tap Marked to show every place, not only yours."]], country: ["Inside a country", ["Mark the whole country at the top, or its cities below.", "Turn on Split to break it down into states or regions.", "Tap the climate box to switch between °F and °C."]], passport: ["Passport", ["Stamps appear as you mark places.", "All Stamps shows the ones you can still earn."]] };
 function tip(k) {
   const s = D.set; s.tips = s.tips || {}; if (s.noTips || s.tips[k] || $("#modal").classList.contains("on")) return; s.tips[k] = 1; save();
   const p = modal(`<h2>${TIPS[k][0]}</h2><ul>${TIPS[k][1].map(t => `<li>${t}</li>`).join("")}</ul><button class="btn main" data-close>Got it</button><button class="btn" data-no>Don't show tips again</button>`); $("[data-no]", p).onclick = () => { s.noTips = true; save(); closeModal(); };
@@ -341,9 +358,9 @@ window.onAndroidBack = () => { if ($("#modal").classList.contains("on")) { close
 async function start() {
   if (!standalone && /iPhone|iPad|iPod/.test(navigator.userAgent)) { const b = $("#ios"); b.hidden = false; b.textContent = "To install: tap Share, then Add to Home Screen. Open it from there so your places are kept."; }
   const J = f => fetch("data/" + f).then(r => { if (!r.ok) throw new Error(f); return r; });
-  const [pl, ct, bin] = await Promise.all([J("places.json").then(r => r.json()), J("continents.json").then(r => r.json()), J("map2.bin").then(r => r.arrayBuffer())]);
+  const [pl, ct, bin] = await Promise.all([J("places.json").then(r => r.json()), J("continents.json").then(r => r.json()), J("map3.bin").then(r => r.arrayBuffer())]);
   setPlaces(pl, ct); const had = readStore(); if (!had) { D.set.firstAt = Date.now(); D.set.seen = APP_VERSION; }
-  try { Globe.init($("#gl"), $("#labels"), SX.length); } catch (e) { $("#loading").textContent = "This phone can't draw the globe. Update Android System WebView in the Play Store, then open Stamped again."; return; }
+  try { Globe.init($("#gl"), $("#labels"), SX.length, PL.length); } catch (e) { $("#loading").textContent = "This phone can't draw the globe. Update Android System WebView in the Play Store, then open Stamped again."; return; }
   Globe.V.s = Globe.home(); Globe.onDraw(labels); paintGlobe(); Globe.load(bin); $("#loading").remove();
   Globe.gestures($("#labels"), tapGlobe); wireSheet(); renderSheet(); setSnap(1); addEventListener("resize", () => { Globe.resize(); setSnap(snap); });
   const hb = Object.keys(E.c).find(c => E.c[c] === LIVED); if (hb) { Globe.V.lon = BYC[hb].p[0]; Globe.V.lat = Math.max(10, Math.min(45, BYC[hb].p[1])); }

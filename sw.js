@@ -1,8 +1,8 @@
 /* Stamped offline copy. Only caches named "stamped-..." are ever touched: the other apps on
    epsilon660.github.io keep theirs. */
 const PREFIX = "stamped-";
-const CACHE = PREFIX + "202701011909";
-const FILES = ["./", "app.css", "app.js", "core.js", "data/cities.txt", "data/continents.json", "data/flags.webp", "data/map2.bin", "data/places.json", "fonts/montserrat-latin-500-normal.woff2", "fonts/montserrat-latin-700-normal.woff2", "fonts/montserrat-latin-ext-500-normal.woff2", "fonts/montserrat-latin-ext-700-normal.woff2", "globe.js", "icon-180.png", "icon-192.png", "icon-512.png", "index.html", "manifest.webmanifest"];
+const CACHE = PREFIX + "202701011916";
+const FILES = ["./", "app.css", "app.js", "core.js", "data/cities.txt", "data/continents.json", "data/flags.webp", "data/map3.bin", "data/places.json", "fonts/montserrat-latin-500-normal.woff2", "fonts/montserrat-latin-700-normal.woff2", "fonts/montserrat-latin-ext-500-normal.woff2", "fonts/montserrat-latin-ext-700-normal.woff2", "globe.js", "icon-180.png", "icon-192.png", "icon-512.png", "index.html", "manifest.webmanifest"];
 const FRESH = /\/(|index\.html|[a-z]+\.js|app\.css|manifest\.webmanifest)$/;   // app files: newest when online
 
 self.addEventListener("install", e => {

@@ -1,12 +1,12 @@
 "use strict";
-/* Draws the globe and the flat maps with WebGL 2. Shapes come from data/map2.bin (built by data-pipeline/geo.py):
+/* Draws the globe and the flat maps with WebGL 2. Shapes come from data/map3.bin (built by data-pipeline/geo.py):
    two detail levels, each with filled land, lakes, border lines and rivers, sorted into 15 degree tiles. */
 const Globe = (() => {
   const RAD = Math.PI / 180, NT = 288;
   let cv, ov, gl, g2, W = 0, H = 0, dpr = 1, lod = [null, null], lost = false, dirty = true, drawnCb = () => {};
-  let pFill, pLine, pSky, tex, N = 0;
+  let pFill, pLine, pSky, tex, N = 0, NS = 0;
   const V = { lon: 20, lat: 30, s: 300, cy: 0 };     // view centre, radius in css px, vertical shift in css px
-  const opt = { states: false, cities: true, rivers: true };
+  const opt = { rivers: true };
   const tileC = []; for (let t = 0; t < NT; t++) tileC.push(xyz(-180 + 15 * (t % 24) + 7.5, -90 + 15 * Math.floor(t / 24) + 7.5));
   function xyz(lon, lat) { const a = lon * RAD, b = lat * RAD, c = Math.cos(b); return [c * Math.sin(a), Math.sin(b), c * Math.cos(a)]; }
   const LLW = `uniform mat3 R;uniform vec2 K;uniform vec2 O;uniform int flat_;uniform vec4 F;
@@ -18,8 +18,8 @@ const Globe = (() => {
     const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const q = gl.getActiveUniform(p, i); u[q.name.replace("[0]", "")] = gl.getUniformLocation(p, q.name); }
     return { p, u, a: n => gl.getAttribLocation(p, n) };
   }
-  function init(canvas, overlay, nStates) {
-    cv = canvas; ov = overlay; N = nStates + 1; g2 = ov.getContext("2d");
+  function init(canvas, overlay, nStates, nCountries) {
+    cv = canvas; ov = overlay; NS = nStates + 1; N = NS + nCountries; g2 = ov.getContext("2d");
     gl = cv.getContext("webgl2", { antialias: true, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: false });
     if (!gl) throw new Error("webgl");
     cv.addEventListener("webglcontextlost", e => { e.preventDefault(); lost = true; });
@@ -31,9 +31,9 @@ const Globe = (() => {
     pFill = prog(LLW + `in vec3 p;in vec2 l;in float s;uniform sampler2D T;flat out vec4 c;out float z;
       void main(){vec3 q=pr(p,l);z=q.z;c=texelFetch(T,ivec2(int(s+.5),0),0);gl_Position=vec4(q.xy*K+O,0.,1.);}`,
       `flat in vec4 c;in float z;out vec4 o;void main(){if(z<0.||c.a<.01)discard;o=c;}`);
-    pLine = prog(LLW + `in vec3 p;in vec2 l;in vec3 p2;in vec2 l2;in float t2;uniform vec2 S;uniform float w[8];uniform vec4 C[8];flat out vec4 c;out float z;
-      void main(){int k=int(t2+.5);vec2 e=vec2(float(gl_VertexID&1)*2.-1.,float(gl_VertexID>>1));
-      if(t2<-.5||w[k]<=0.){gl_Position=vec4(2.,2.,2.,1.);z=-1.;c=vec4(0.);return;}
+    pLine = prog(LLW + `in vec3 p;in vec2 l;in vec3 p2;in vec2 l2;in float t2;uniform sampler2D T;uniform int ns;uniform vec2 S;uniform float w[8];uniform vec4 C[8];flat out vec4 c;out float z;
+      void main(){int k=int(t2+.5);bool off=false;if(k>15){off=texelFetch(T,ivec2(ns+k-16,0),0).a<.5;k=2;}vec2 e=vec2(float(gl_VertexID&1)*2.-1.,float(gl_VertexID>>1));
+      if(t2<-.5||off||w[k]<=0.){gl_Position=vec4(2.,2.,2.,1.);z=-1.;c=vec4(0.);return;}
       vec3 a=pr(p,l),b=pr(p2,l2);vec2 A=(a.xy*K+O)*S,B=(b.xy*K+O)*S;vec2 d=B-A;float n=length(d);
       if(n<1e-4||(flat_==1&&n>S.x))d=vec2(1.,0.);else d/=n; float hw=w[k]*.5;
       vec2 q=mix(A-d*hw*.5,B+d*hw*.5,e.y)+vec2(-d.y,d.x)*e.x*hw; if(flat_==1&&n>S.x)q=vec2(-9e9);
@@ -52,7 +52,7 @@ const Globe = (() => {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
-  /* ---------- reading map2.bin ----------
+  /* ---------- reading map3.bin ----------
      The low detail globe stays loaded. Detailed tiles are unpacked only when they come on screen and thrown away
      again later: loading them all at once made iPhones run out of memory (fixed in 1.0.1). */
   const KEEP = 36;
@@ -119,7 +119,7 @@ const Globe = (() => {
   function pass(T, set, w, col, wd, riv) {
     gl.useProgram(pFill.p); set(pFill.u); gl.uniform1i(pFill.u.T, 0);
     for (const k of ["land", "lake"]) for (const t of T) { const q = t[k]; if (q) { gl.bindVertexArray(q.vao); gl.drawElements(gl.TRIANGLES, q.n, q.type, 0); } }
-    gl.useProgram(pLine.p); set(pLine.u); gl.uniform2f(pLine.u.S, w[0] / 2, w[1] / 2); gl.uniform1fv(pLine.u.w, wd); gl.uniform4fv(pLine.u.C, col);
+    gl.useProgram(pLine.p); set(pLine.u); gl.uniform1i(pLine.u.T, 0); gl.uniform1i(pLine.u.ns, NS); gl.uniform2f(pLine.u.S, w[0] / 2, w[1] / 2); gl.uniform1fv(pLine.u.w, wd); gl.uniform4fv(pLine.u.C, col);
     for (const k of riv ? ["riv", "line"] : ["line"]) for (const t of T) { const q = t[k]; if (q && q.n > 0) { gl.bindVertexArray(q.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, q.n); } }
     gl.bindVertexArray(null);
   }
@@ -138,12 +138,12 @@ const Globe = (() => {
     const R = new Float32Array(rot()), set = u => { gl.uniformMatrix3fv(u.R, false, R); gl.uniform2f(u.K, 2 * s / pw, 2 * s / ph); gl.uniform2f(u.O, 0, 2 * oy / ph); gl.uniform1i(u.flat_, 0); gl.uniform4f(u.F, 0, 0, 1, 0); };
     const k = dpr * Math.min(1.5, .75 + z * .1), r = opt.rivers ? 1 : 0;
     pass(pick(vis, s > 1500), set, [pw, ph], LINE,
-      new Float32Array([1.1 * k, 1.1 * k, opt.states ? .7 * k : 0, z > 3 ? .5 * k : 0, r * .8 * k, z > 5 ? r * .8 * k : 0, z > 14 ? r * .7 * k : 0, 0]), true);
+      new Float32Array([1.1 * k, 1.1 * k, .8 * k, z > 3 ? .5 * k : 0, r * .8 * k, z > 5 ? r * .8 * k : 0, z > 14 ? r * .7 * k : 0, 0]), true);
     if (half > .8) sky(1);
     gl.useProgram(null);
   }
   /* A flat map of one area, drawn with the same shapes and copied onto a normal canvas. */
-  function flat(out, b, cols, ocean, inner) {
+  function flat(out, b, cols, ocean) {
     if (!lod[0] || lost) return false;
     const fit = Math.min(1, cv.width / out.width, cv.height / out.height), w = Math.floor(out.width * fit), h = Math.floor(out.height * fit), la = (b[1] + b[3]) / 2, ck = Math.max(.3, Math.cos(Math.min(70, Math.abs(la)) * RAD)), world = b[2] - b[0] > 300;
     const kx = world ? 1 : ck, sc = Math.min(w / ((b[2] - b[0]) * kx), h / (b[3] - b[1])) * (world ? 1 : .9), lo = (b[0] + b[2]) / 2, o = hex(ocean);
@@ -152,7 +152,7 @@ const Globe = (() => {
     const set = u => { gl.uniformMatrix3fv(u.R, false, new Float32Array(9)); gl.uniform2f(u.K, 2 * sc / w, 2 * sc / h); gl.uniform2f(u.O, 0, 0); gl.uniform1i(u.flat_, 1); gl.uniform4f(u.F, lo, la, kx, world ? 1 : 0); };
     const k = dpr, detail = sc * 7000 / 111000 > 1.5;
     pass(pick(vis, detail && vis.length <= KEEP, true), set, [w, h], colors([["#55585b", 1], ["#55585b", 1], ["#6b6f72", 1], ["#7fa3b3", .8], ["#8fc4da", .9], ["#8fc4da", .9]]),
-      new Float32Array([.8 * k, .9 * k, inner ? .8 * k : 0, 0, .7 * k, detail ? .6 * k : 0, 0, 0]), !world);
+      new Float32Array([.8 * k, .9 * k, .8 * k, 0, .7 * k, detail ? .6 * k : 0, 0, 0]), !world);
     gl.disable(gl.SCISSOR_TEST); gl.useProgram(null);
     const c = out.getContext("2d"); c.drawImage(cv, 0, cv.height - h, w, h, 0, 0, out.width, out.height);
     dirty = true; draw(); return true;
